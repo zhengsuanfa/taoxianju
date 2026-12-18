@@ -1,0 +1,417 @@
+{
+  "prep": [
+    "点「重置本题」：恢复 <b>30 天模拟流水</b>（固定随机种子，近 7 天按设计算例固定）。今天 12 月 18 日已记 3 笔销售，收入 <b>¥1,620</b>，还没有支出。",
+    "登录演示店主 <b>taoxianju</b>。手机端打开「语音记账」；电脑端把「经营账本」开在大屏或第二个窗口，手机记完账电脑会实时刷新。",
+    "语音识别用浏览器自带的识别（Chrome / Edge / 安卓多数可用），需要允许麦克风；不方便出声时点「键盘输入」或示例句，走同一套识别。",
+    "拆账先出本机规则版本（瞬间），再请 SAIG 模型交叉核对；没配密钥、断网或超时，页面标「规则识别」并写原因，照样能记账。"
+  ],
+  "steps": [
+    {
+      "n": "54",
+      "text": "店主用语音说当天卖了什么、进了什么货",
+      "crit": [
+        0
+      ],
+      "routes": [
+        {
+          "hash": "o/voice",
+          "label": "语音记账（手机）",
+          "reset": true,
+          "size": "390x844"
+        },
+        {
+          "hash": "w/ledger/test",
+          "label": "10 句语音记账测试",
+          "window": true,
+          "size": "1440x900"
+        }
+      ],
+      "ops": [
+        "点话筒（或底部「开始录音」）→ 顶部「正在听 00:06」计时，声纹跟着声音跳，说的话实时出现在卡片里。",
+        "一口气说：「今天进猪肉三百元，面粉一百八十元。」→「完成录音」。",
+        "核对页显示语音原文（可点 ▶ 朗读）、「识别到 2 笔 · 待确认」：猪肉 ¥300、面粉 ¥180，本次支出 ¥480；徽标写「规则识别」「SAIG 核对一致」。",
+        "点任意一笔可改类型、菜品、数量、金额或删除；点「重录」只重说这一笔；「补一笔」手动加；原文点「编辑」改字后重新识别；日期可改成前几天（补记）。",
+        "说得含糊（如「炸酱面卖了九十碗」「猪肉和面粉一共四百八」「修冰箱花了一百五」）→ 卡片标黄写明原因和模型的不同理解，店主点「核对过，没问题」或修改后才能入账。",
+        "「确认入账（2 笔）」→ 入账完成页：两笔采购已入账，今日收入 ¥1,620、采购支出 ¥480、收支差额 ¥1,140；记错了可「撤销这次入账」。",
+        "电脑打开「10 句语音记账测试」：规则版本 10 / 10；点「运行模型版（SAIG）」逐句跑，实测 10 / 10；每句可「朗读」或「用麦克风读」走真实语音识别再比对。"
+      ],
+      "say": [
+        "账目都需要店主看过、点确认才入账；拆出来的每一笔都能单独改、删、重录。",
+        "规则版本覆盖口语数字（一百八、两百五、三块五一斤）、语音识别常见写法（阿拉伯数字、¥1,260、不带标点的连写）、菜名简称（鱼籽的、经典的、葱油）。",
+        "销售金额按当前菜单价算（数量 × 单价）；店主说了金额但和菜单价对不上，会标黄提醒，不悄悄改。",
+        "模型只参与核对：结果先过服务端校验（菜品要在菜单里、采购金额必须是原话里说过的数），和规则不一致的条目标黄让店主决定。"
+      ],
+      "copy": [
+        "今天进猪肉三百元，面粉一百八十元。",
+        "鱼籽面卖了六十碗，经典的三十碗，葱油十碗。",
+        "小葱三块五一斤买了十斤，鸡蛋两箱一共两百四",
+        "嗯那个酸梅汤卖了二十杯，面粉两袋一百二，燃气费交了三百",
+        "炸酱面卖了九十碗，猪肉和面粉一共四百八，修冰箱花了一百五"
+      ],
+      "docs": [
+        [
+          "说明",
+          "docs/18/说明.md"
+        ],
+        [
+          "10 句语音记账测试",
+          "docs/18/10句语音记账测试.md"
+        ]
+      ],
+      "dual": {
+        "phone": "o/voice",
+        "desk": "w/ledger?tab=day",
+        "label": "手机语音记账 + 电脑日报实时更新"
+      }
+    },
+    {
+      "n": "55",
+      "text": "自动记账、出日报和周报",
+      "crit": [
+        1
+      ],
+      "dual": {
+        "phone": "o/voice",
+        "desk": "w/ledger",
+        "label": "手机语音记账 + 电脑日报实时更新"
+      },
+      "routes": [
+        {
+          "hash": "w/ledger?tab=day",
+          "label": "经营日报",
+          "window": true,
+          "size": "1440x900"
+        },
+        {
+          "hash": "w/ledger?tab=week",
+          "label": "近七日周报",
+          "window": true,
+          "size": "1440x900"
+        }
+      ],
+      "ops": [
+        "日报：今日收入 ¥1,620、采购支出 ¥480、收支差额 ¥1,140、售出面食 100 碗；当日流水 5 笔（3 笔销售 + 2 笔语音采购，标「语音」）；面食占比 60% / 30% / 10%。",
+        "手机上每入账一笔，电脑日报不刷新就更新；表格里每行可改、可删，「补记」可手动加一笔。",
+        "周报（12.12 — 12.18）：7 天收入 ¥10,160、支出 ¥2,980、收支差额 ¥7,180、630 碗；柱状图 80 / 90 / 100 / 80 / 90 / 90 / 100，今天高亮，日均 90 碗；本周销量 鱼籽 370、经典 190、葱油 70。点柱子跳到那天的日报。",
+        "顶部日期可选任意一天 / 任意 7 天；「30 天模拟流水」列出每天的天气、碗数、收支，可「导出 CSV」。"
+      ],
+      "say": [
+        "所有数字都由账目实时汇总，不是写死的：收入 = 销售 − 退单，支出 = 采购 + 其他支出，碗数只算面食。",
+        "页面一直提示「收支差额不等于利润」——没算房租、人工、折旧。",
+        "30 天流水是模拟的，规则写在「30 天模拟流水说明」里；导出的 CSV 用 Excel 打开中文不乱码。"
+      ],
+      "docs": [
+        [
+          "说明",
+          "docs/18/说明.md"
+        ],
+        [
+          "30 天模拟流水说明",
+          "docs/18/30天模拟流水说明.md"
+        ]
+      ]
+    },
+    {
+      "n": "56",
+      "text": "按销量和天气给第二天备料建议",
+      "crit": [
+        2
+      ],
+      "routes": [
+        {
+          "hash": "w/ledger?tab=prep",
+          "label": "明日备料",
+          "window": true,
+          "size": "1440x900"
+        }
+      ],
+      "ops": [
+        "横幅：模拟天气「武汉 · 小雨」，建议备面 81 碗，状态「待店主确认」。",
+        "备料单：鲜面条 81 碗 × 150 克 = 12.15 千克；黄瓜 81 碗 × 20 克 = 1.62 千克；鱼籽 48 碗 × 8 克 = 384 克；猪肉酱按鱼籽面 + 经典面 72 碗算。",
+        "「为什么是 81 碗？」：近 7 天 630 碗、日均 90 碗、小雨下调 10%，90 × 0.9 ＝ 81 碗；下面是 SAIG 写的大白话理由（数字不在数据里就退回规则理由）。",
+        "碗数可以手动加减，备料量即时重算；「保存清单」后变成「✓ 已保存」。",
+        "点「改天气、系数和每碗用料」：天气可改成「实时预报」（Open-Meteo 武汉明日预报，3 秒取不到就退回店主设定并写明原因）；各天气系数和每碗用料都能改，保存后即时重算。"
+      ],
+      "say": [
+        "理由三层：近 7 天日均、天气系数（店主预设）、按菜品折算（鱼籽只用在鱼籽炸酱面上，所以按 370 ÷ 7 × 0.9 ≈ 48 碗算）。",
+        "历史参考：近 30 天模拟流水里雨雪天日均 83 碗、其他日子 91 碗，和小雨系数方向一致。",
+        "默认用店主设定的模拟天气，演示结果稳定；切到实时预报时页面写明来源 Open-Meteo。"
+      ],
+      "docs": [
+        [
+          "说明",
+          "docs/18/说明.md"
+        ]
+      ]
+    },
+    {
+      "n": "验",
+      "text": "验收自检：10 句准确率、日报周报算例、备料理由、账目只归店主本人",
+      "crit": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "routes": [
+        {
+          "hash": "w/ledger/test",
+          "label": "10 句语音记账测试",
+          "window": true,
+          "size": "1440x900"
+        },
+        {
+          "hash": "w/ledger",
+          "label": "经营账本",
+          "reset": true,
+          "window": true,
+          "size": "1440x900"
+        }
+      ],
+      "ops": [
+        "单元测试：node --test test/18-ledger.test.mjs（14 项：中文数字、10 句规则版 10/10、交叉核对、日报 / 周报 / 备料算例、天气实时与兜底、条目增改删、红线隔离、CSV）。",
+        "端到端：BASE=http://127.0.0.1:5181/ node scripts/check-18.mjs（手机语音 → 核对 → 入账 → 电脑实时更新 → 周报 → 备料 → 10 句 → CSV → 隔离，加 AI=1 再跑模型版 10 句）。",
+        "红线演示：退出后用「示例小店」账户 xiaodian 登录，经营账本只有它自己的热干面 ¥320；改、删陶仙居的账接口返回 404，导出的 CSV 也只有自己的账。"
+      ],
+      "say": [
+        "账目只存在店主自己的账户：每条账带 ownerId，所有账本接口先验登录，再只按当前店主过滤；查不到别人的就当不存在（404）。",
+        "账本相关的模型调用也只走登录后的接口，不注册公开的模型任务；发给模型的只有这一句话和菜单，不含历史账目。",
+        "流水、天气默认值、菜品图片都是模拟或 AI 生成，页面都有标注。"
+      ],
+      "docs": [
+        [
+          "说明",
+          "docs/18/说明.md"
+        ],
+        [
+          "10 句语音记账测试",
+          "docs/18/10句语音记账测试.md"
+        ],
+        [
+          "30 天模拟流水说明",
+          "docs/18/30天模拟流水说明.md"
+        ]
+      ]
+    }
+  ],
+  "deliver": [
+    [
+      "语音记账（手机网页）",
+      {
+        "hash": "o/voice"
+      }
+    ],
+    [
+      "经营账本 · 日报",
+      {
+        "hash": "w/ledger?tab=day"
+      }
+    ],
+    [
+      "经营账本 · 周报",
+      {
+        "hash": "w/ledger?tab=week"
+      }
+    ],
+    [
+      "经营账本 · 明日备料",
+      {
+        "hash": "w/ledger?tab=prep"
+      }
+    ],
+    [
+      "10 句语音记账测试",
+      {
+        "hash": "w/ledger/test"
+      }
+    ],
+    [
+      "说明",
+      {
+        "doc": "docs/18/说明.md"
+      }
+    ],
+    [
+      "10 句语音记账测试记录",
+      {
+        "doc": "docs/18/10句语音记账测试.md"
+      }
+    ],
+    [
+      "30 天模拟流水说明",
+      {
+        "doc": "docs/18/30天模拟流水说明.md"
+      }
+    ]
+  ],
+  "shots": [
+    {
+      "name": "01 语音录入",
+      "hash": "o/voice",
+      "size": "390x844",
+      "reset": true,
+      "actions": [
+        {
+          "waitFor": ".l18-sum__in"
+        },
+        {
+          "eval": "(()=>{const S=window.SpeechRecognition||window.webkitSpeechRecognition;if(!S)return 0;const P=S.prototype;P.start=function(){const t='今天进猪肉三百元，面粉一百八十元。';let i=0;this.__s='';const k=()=>{i=Math.min(t.length,i+1);this.__s=t.slice(0,i);this.onresult&&this.onresult({resultIndex:0,results:[Object.assign([{transcript:this.__s}],{isFinal:false})]});if(i<t.length)this.__t=setTimeout(k,280)};this.__t=setTimeout(k,300)};P.stop=function(){clearTimeout(this.__t);setTimeout(()=>{if(this.__s)this.onresult&&this.onresult({resultIndex:0,results:[Object.assign([{transcript:this.__s}],{isFinal:true})]});this.onend&&this.onend()},100)};P.abort=function(){clearTimeout(this.__t)};return 1})()"
+        },
+        {
+          "click": "button:has-text(\"开始录音\")"
+        },
+        {
+          "wait": 6300
+        }
+      ]
+    },
+    {
+      "name": "02 分笔核对",
+      "hash": "o/voice",
+      "size": "390x844",
+      "reset": true,
+      "actions": [
+        {
+          "waitFor": ".l18-sum__in"
+        },
+        {
+          "eval": "(()=>{const S=window.SpeechRecognition||window.webkitSpeechRecognition;if(!S)return 0;const P=S.prototype;P.start=function(){const t='今天进猪肉三百元，面粉一百八十元。';let i=0;this.__s='';const k=()=>{i=Math.min(t.length,i+1);this.__s=t.slice(0,i);this.onresult&&this.onresult({resultIndex:0,results:[Object.assign([{transcript:this.__s}],{isFinal:false})]});if(i<t.length)this.__t=setTimeout(k,280)};this.__t=setTimeout(k,300)};P.stop=function(){clearTimeout(this.__t);setTimeout(()=>{if(this.__s)this.onresult&&this.onresult({resultIndex:0,results:[Object.assign([{transcript:this.__s}],{isFinal:true})]});this.onend&&this.onend()},100)};P.abort=function(){clearTimeout(this.__t)};return 1})()"
+        },
+        {
+          "click": "button:has-text(\"开始录音\")"
+        },
+        {
+          "wait": 6300
+        },
+        {
+          "click": "button:has-text(\"完成录音\")"
+        },
+        {
+          "waitFor": ".l18-card"
+        },
+        {
+          "waitFor": ".l18-badge .ai-badge.ai, .l18-badge__why",
+          "timeout": 45000
+        },
+        {
+          "wait": 400
+        }
+      ]
+    },
+    {
+      "name": "03 经营日报",
+      "hash": "w/ledger?tab=day",
+      "size": "1440x900",
+      "reset": true,
+      "actions": [
+        {
+          "waitFor": ".okpi__v"
+        },
+        {
+          "post": [
+            "ledger/entries",
+            {
+              "entries": [
+                {
+                  "type": "purchase",
+                  "item": "猪肉",
+                  "amount": 300
+                },
+                {
+                  "type": "purchase",
+                  "item": "面粉",
+                  "amount": 180
+                }
+              ],
+              "text": "今天进猪肉三百元，面粉一百八十元。",
+              "source": "voice"
+            }
+          ]
+        },
+        {
+          "waitFor": "text=共 5 笔"
+        },
+        {
+          "wait": 600
+        }
+      ]
+    },
+    {
+      "name": "04 七天周报",
+      "hash": "w/ledger?tab=week",
+      "size": "1440x900",
+      "reset": true,
+      "actions": [
+        {
+          "waitFor": ".l18-bars"
+        },
+        {
+          "post": [
+            "ledger/entries",
+            {
+              "entries": [
+                {
+                  "type": "purchase",
+                  "item": "猪肉",
+                  "amount": 300
+                },
+                {
+                  "type": "purchase",
+                  "item": "面粉",
+                  "amount": 180
+                }
+              ],
+              "text": "今天进猪肉三百元，面粉一百八十元。",
+              "source": "voice"
+            }
+          ]
+        },
+        {
+          "waitFor": "text=¥2,980"
+        },
+        {
+          "wait": 600
+        }
+      ]
+    },
+    {
+      "name": "05 明日备料",
+      "hash": "w/ledger?tab=prep",
+      "size": "1440x900",
+      "reset": true,
+      "actions": [
+        {
+          "waitFor": ".l18-banner"
+        },
+        {
+          "post": [
+            "ledger/entries",
+            {
+              "entries": [
+                {
+                  "type": "purchase",
+                  "item": "猪肉",
+                  "amount": 300
+                },
+                {
+                  "type": "purchase",
+                  "item": "面粉",
+                  "amount": 180
+                }
+              ],
+              "text": "今天进猪肉三百元，面粉一百八十元。",
+              "source": "voice"
+            }
+          ]
+        },
+        {
+          "waitFor": ".l18-reason .ai-badge.ai, .l18-reason .ai-badge.rule",
+          "timeout": 45000
+        },
+        {
+          "wait": 600
+        }
+      ]
+    }
+  ]
+}

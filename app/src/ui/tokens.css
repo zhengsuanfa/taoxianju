@@ -1,0 +1,60 @@
+/* 青花江城 · 视觉规范（取自 Figma 原型 70:2 的色板与控件尺寸） */
+
+:root {
+  --navy: #10264b;
+  --muted: #60718b;
+  --faint: #8a98b0;
+  --primary: #1354d6;
+  --primary-2: #0f47ba;
+  --deep: #093a97;
+  --soft: #eaf2ff;
+  --line: #e1e9f4;
+  --paper: #ffffff;
+  --bg: #f2f6fc;
+  --rail: #edf3fc;
+  --band: #f9f5ef;
+  --orange: #eb5e18;
+  --peach: #fff1e6;
+  --green: #138660;
+  --mint: #e4f7ee;
+  --red: #ca3d36;
+  --rose: #fff0ed;
+  --gold: #ffde9f;
+  --seal: #bc331c;
+  --shadow: 0 4px 16px rgba(19, 54, 121, 0.06);
+  --shadow-lg: 0 14px 36px rgba(19, 54, 121, 0.16);
+  --r-card: 14px;
+  --r-btn: 12px;
+  --r-chip: 8px;
+  --font: "PingFang SC", "Noto Sans SC", "HarmonyOS Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fs: 1; /* 大字版时为 1.25 */
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; font: 400 14px/1.5 var(--font); color: var(--navy); background: var(--bg); -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; padding: 0; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+a { color: var(--primary); text-decoration: none; }
+img { display: block; max-width: 100%; }
+h1, h2, h3, h4, p { margin: 0; }
+:focus-visible { outline: 3px solid rgba(19, 84, 214, 0.45); outline-offset: 2px; border-radius: 6px; }
+input, textarea, select {
+  width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); outline: none;
+}
+input:focus, textarea:focus, select:focus { border-color: #9dbbf2; background: #fff; box-shadow: 0 0 0 3px rgba(19, 84, 214, 0.12); }
+textarea { resize: vertical; line-height: 1.6; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.money { color: var(--orange); font-weight: 700; font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.ok { color: var(--green); }
+.bad { color: var(--red); }
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
+.stack { display: grid; gap: 12px; }
+.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

@@ -1,0 +1,37 @@
+{
+  "name": "taoxianju-app",
+  "private": true,
+  "version": "1.0.0",
+  "description": "陶仙居鱼籽炸酱面 · SAIG #17–21：扫码点单、语音记账、评价回复、门店图文、街坊会员（顾客端 + 店主工作台 + 后端）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5181",
+    "demo": "node scripts/guide-data.mjs && vite --host 0.0.0.0 --port 5181 --strictPort",
+    "guide": "node scripts/guide-data.mjs",
+    "build": "node scripts/guide-data.mjs && vite build",
+    "start": "node server/index.mjs",
+    "serve": "npm run build && node server/index.mjs",
+    "seed": "node scripts/seed.mjs",
+    "test": "SAIG_DISABLED=1 node --test test/*.test.mjs",
+    "shots": "node scripts/shots.mjs",
+    "check": "node scripts/check-all.mjs",
+    "deliver": "node scripts/deliver.mjs"
+  },
+  "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
+    "jszip": "^3.10.2",
+    "lucide-react": "^0.468.0",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "playwright": "^1.56.0",
+    "vite": "^6.4.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

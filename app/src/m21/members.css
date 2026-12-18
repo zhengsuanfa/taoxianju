@@ -1,0 +1,106 @@
+/* #21 会员复购 · 店主工作台（设计稿 1440 × 900） */
+.w21-range { display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 4px 0 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.w21-range__d { margin-right: 10px; font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: pre; }
+.w21-range button { height: 34px; padding: 0 11px; border-radius: 8px; font-size: 14px; color: var(--muted); }
+.w21-range button.is-on { background: var(--soft); color: var(--deep); font-weight: 700; }
+.w21-range button:not(.is-on):hover { color: var(--primary); }
+.w21-switch { min-width: 180px; }
+
+.w21-grid { display: grid; grid-template-columns: 682fr 635fr; gap: 19px; min-height: 0; }
+.w21-grid .ocard { min-height: 430px; }
+.w21-grid--remind { grid-template-columns: 1fr 1fr; }
+.w21-grid--remind .ocard, .w21-grid--list .ocard { height: calc(100vh - 69px - 64px - 200px); min-height: 520px; }
+.w21-grid--list { grid-template-columns: 1.45fr 1fr; }
+
+/* 频次分布 */
+.w21-donut { display: flex; align-items: center; gap: 36px; height: 100%; padding: 10px 6px 0 16px; }
+.w21-ring { flex: none; }
+.w21-ring__arc { transition: stroke-dasharray 0.7s cubic-bezier(0.22, 1, 0.36, 1); }
+.w21-ring__t { font: 700 28px var(--font); fill: var(--navy); }
+.w21-legend { flex: 1; display: grid; gap: 30px; }
+.w21-legend > div { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; row-gap: 4px; }
+.w21-legend i { width: 13px; height: 13px; border-radius: 50%; background: var(--primary); }
+.w21-legend i.is-light { background: #d7e6ff; }
+.w21-legend b { font-size: 17px; font-weight: 500; }
+.w21-legend em { font-style: normal; font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.w21-legend span { grid-column: 2; color: var(--muted); font-size: 15px; }
+.w21-legend small { grid-column: 2 / -1; color: var(--muted); font-size: 13px; }
+
+/* 口径 */
+.w21-how .ocard__b { display: flex; flex-direction: column; gap: 14px; }
+.w21-formula { display: grid; place-items: center; height: 87px; border-radius: 8px; background: var(--soft); color: var(--primary); font-size: 29px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: pre; }
+.w21-def { margin: 0; display: grid; gap: 6px; }
+.w21-def div { display: flex; align-items: center; gap: 14px; min-height: 40px; }
+.w21-def dt { flex: none; height: 28px; padding: 0 10px; display: grid; place-items: center; border-radius: 7px; background: var(--bg); color: var(--deep); font-size: 15px; font-weight: 700; }
+.w21-def dt.is-num { background: var(--peach); color: var(--orange); }
+.w21-def dd { margin: 0; font-size: 17px; font-weight: 500; }
+.w21-note { color: var(--muted); font-size: 14px; line-height: 1.6; }
+.w21-tell { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: auto; padding: 4px 14px 4px 8px; border-radius: 10px; background: var(--soft); color: var(--deep); font-size: 14px; font-weight: 500; }
+.w21-tell img { width: 42px; height: 38px; object-fit: contain; }
+.w21-tell span { flex: 1; }
+.w21-tell a { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 10px; border-radius: 8px; background: #fff; font-size: 13px; }
+
+/* 到店提醒 */
+.w21-send .ocard__b { display: flex; flex-direction: column; gap: 12px; overflow: auto; padding-top: 14px; }
+.w21-field { display: grid; gap: 8px; }
+.w21-label { display: flex; justify-content: space-between; font-weight: 500; font-size: 15px; }
+.w21-label small { color: var(--muted); font-weight: 400; }
+.w21-seg { display: flex; gap: 8px; }
+.w21-seg button { min-height: 40px; padding: 0 16px; border-radius: 10px; background: var(--bg); color: var(--muted); font-weight: 500; border: 1.5px solid transparent; }
+.w21-seg button.is-on { background: var(--soft); color: var(--deep); border-color: var(--primary); }
+.w21-send textarea { font-size: 15px; }
+.w21-ai { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.w21-foot { color: var(--muted); font-size: 12.5px; }
+.w21-guard { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border-radius: 10px; background: var(--mint); color: var(--green); font-size: 13.5px; line-height: 1.55; }
+.w21-guard svg { flex: none; margin-top: 2px; }
+.w21-preview { display: grid; gap: 10px; padding: 12px; border-radius: 12px; border: 1.5px solid #c9dbf6; background: #f7faff; }
+.w21-preview.is-done { border-color: #bfe6d4; background: #f4fbf7; }
+.w21-preview p { font-size: 14px; line-height: 1.6; color: var(--navy); }
+.w21-preview__b { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
+.w21-preview__b p { flex: 1; font-size: 13px; color: var(--muted); }
+.w21-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+.w21-nums div { display: grid; gap: 0; padding: 8px 12px; border-radius: 10px; background: #fff; }
+.w21-nums b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.w21-nums span { color: var(--muted); font-size: 13px; }
+.w21-nums .is-go b { color: var(--green); }
+.w21-nums .is-stop b { color: var(--red); }
+
+.w21-scroll { flex: 1; min-height: 0; overflow: auto; }
+.w21-log .ocard__b { display: flex; flex-direction: column; min-height: 0; }
+.w21-camp { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.w21-camp header { display: flex; align-items: center; gap: 8px; }
+.w21-camp header b { font-size: 15px; margin-right: 4px; }
+.w21-camp p { color: var(--navy); font-size: 14px; line-height: 1.55; }
+.w21-camp__n { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13.5px; color: var(--muted); font-weight: 500; }
+
+/* 会员名单与审计 */
+.w21-flex { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.w21-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.w21-filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 9px; background: var(--bg); color: var(--muted); font-weight: 500; }
+.w21-filters button em { font-style: normal; font-size: 12px; padding: 0 6px; border-radius: 6px; background: #fff; }
+.w21-filters button.is-on { background: var(--soft); color: var(--deep); }
+.w21-table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.w21-table .otable__r { min-height: 44px; font-size: 14px; }
+.w21-new { height: 20px; margin-left: 6px; padding: 0 6px; font-size: 11px; }
+.w21-strong { color: var(--primary); font-weight: 700; }
+.w21-audit__sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.w21-audit__sum div { display: grid; padding: 10px 12px; border-radius: 10px; background: var(--bg); }
+.w21-audit__sum b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.w21-audit__sum span { color: var(--muted); font-size: 13px; }
+.w21-audit__i { display: grid; grid-template-columns: 70px 1fr; gap: 0 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
+.w21-audit__i b { font-variant-numeric: tabular-nums; font-size: 14px; }
+.w21-audit__i span { font-size: 14px; font-weight: 500; }
+.w21-audit__i small { grid-column: 2; color: var(--muted); font-size: 12.5px; }
+.w21-audit__i.is-subscribe span { color: var(--green); }
+.w21-audit__i.is-unsubscribe span { color: var(--red); }
+
+@media (max-width: 1340px) {
+  .w21-donut { gap: 20px; padding-left: 0; }
+  .w21-ring { width: 230px; height: 230px; }
+  .w21-formula { font-size: 25px; }
+  .w21-def dd { font-size: 15.5px; }
+  .w21-range__d { display: none; }
+}
+@media (max-height: 820px) {
+  .w21-grid .ocard { min-height: 400px; }
+}

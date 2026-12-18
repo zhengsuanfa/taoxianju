@@ -1,0 +1,31 @@
+.start { min-height: 100vh; background: var(--band); display: flex; flex-direction: column; }
+.start__hero { position: relative; height: 412px; padding: 69px 66px 0; background: var(--band) url("/art/visual/river-day.jpg") right top / auto 100% no-repeat; }
+.start__brand { display: flex; align-items: flex-start; gap: 10px; }
+.start__brand img { height: 110px; }
+.start__brand .seal { width: 48px; height: 49px; margin-top: 44px; font-size: 28px; border-radius: 8px; }
+.start__name { margin-top: 14px; font-size: 32px; font-weight: 700; letter-spacing: 6px; }
+.start__sub { margin-top: 20px; font-size: 24px; font-weight: 500; color: var(--deep); }
+.start__body { flex: 1; margin-top: -10px; padding: 24px 52px 28px; background: #fff; border-radius: 32px 32px 0 0; position: relative; }
+.start__h { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.start__h h2 { font-size: 26px; }
+.start__h .muted { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.start__miss { margin-top: 10px; color: var(--orange); }
+.start__deck { display: grid; grid-template-columns: repeat(5, 1fr); gap: 19px; margin-top: 22px; }
+.scene { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 17px 19px 18px; min-height: 241px; border-radius: 17px; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow); text-align: left; transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s; }
+.scene:hover { transform: translateY(-4px); box-shadow: var(--shadow-lg); }
+.scene__n { height: 29px; padding: 0 12px; border-radius: 8px; background: var(--soft); color: var(--primary); font-weight: 500; display: inline-flex; align-items: center; }
+.scene img { position: absolute; right: 18px; top: 12px; width: 102px; height: 89px; object-fit: contain; }
+.scene b { margin-top: 56px; font-size: 23px; }
+.scene__s { color: var(--muted); font-size: 15px; }
+.scene__go { margin-top: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--primary); font-weight: 700; }
+.start__quick { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 28px; }
+.start__quick b { margin-right: 18px; font-size: 16px; }
+.start__quick button { height: 40px; padding: 0 22px; border-radius: 8px; background: var(--soft); color: var(--deep); font-size: 15px; font-weight: 500; }
+.start__quick button:hover { background: #dce9ff; }
+.start__guide { margin-left: auto; height: 40px; display: inline-flex; align-items: center; padding: 0 18px; border-radius: 10px; background: var(--navy); color: #fff; font-weight: 500; }
+@media (max-width: 1100px) {
+  .start__deck { grid-template-columns: repeat(2, 1fr); }
+  .start__hero { padding: 40px 24px 0; height: 320px; background-size: auto 80%; }
+  .start__brand img { height: 72px; }
+  .start__body { padding: 20px; }
+}

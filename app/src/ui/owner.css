@@ -1,0 +1,70 @@
+/* 店主工作台（设计稿 1440 × 900） */
+.owner { min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); }
+.onav { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 14px; height: 69px; padding: 0 52px; background: #fff; border-bottom: 1px solid var(--line); }
+.onav__brand { display: flex; align-items: flex-start; gap: 4px; }
+.onav__brand img { height: 34px; }
+.onav__brand .seal { margin-top: 12px; width: 20px; height: 20px; font-size: 12px; }
+.onav__sep { width: 1px; height: 26px; background: var(--line); margin: 0 4px 0 6px; }
+.onav__t { font-size: 16px; font-weight: 500; white-space: nowrap; }
+.onav__mods { flex: 1; display: flex; justify-content: center; gap: 0; }
+.onav__m { position: relative; width: 120px; height: 68px; font-size: 17px; font-weight: 500; }
+.onav__m.is-on { color: var(--primary); font-weight: 700; }
+.onav__m.is-on::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--primary); }
+.onav__m:not(.is-on):hover { color: var(--primary); }
+.onav__msg { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 14px; border-radius: 10px; background: var(--soft); color: var(--deep); font-size: 14px; font-weight: 500; }
+.onav__msg i { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--orange); color: #fff; font: 700 11px/18px var(--font); font-style: normal; }
+.onav__me { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; }
+.onav__me img { width: 44px; height: 40px; object-fit: contain; }
+.onav__me button { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.onav__me button:hover { background: var(--bg); color: var(--red); }
+
+.omain { flex: 1; width: 100%; max-width: 1440px; margin: 0 auto; padding: 18px 52px 24px; display: flex; flex-direction: column; gap: 18px; }
+.otitle { display: flex; align-items: center; gap: 18px; min-height: 48px; }
+.otitle h1 { font-size: 30px; font-weight: 700; letter-spacing: 0.5px; }
+.otitle__sp { flex: 1; }
+
+.osub { display: flex; gap: 0; border-bottom: 1px solid var(--line); margin-top: -6px; }
+.osub__i { position: relative; width: 139px; height: 45px; font-size: 16px; font-weight: 500; color: var(--muted); }
+.osub__i.is-on { color: var(--primary); font-weight: 700; }
+.osub__i.is-on::after { content: ""; position: absolute; left: 23px; right: 23px; bottom: -1px; height: 3px; border-radius: 2px; background: var(--primary); }
+
+.okpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.okpi { position: relative; height: 122px; padding: 17px 21px; border-radius: 15px; background: #fff; box-shadow: var(--shadow); overflow: hidden; }
+.okpi--hero { background: var(--deep) url("/art/visual/river-night.jpg") 68% 50% / cover no-repeat; color: #fff; }
+.okpi__t { display: block; font-size: 15px; font-weight: 500; color: var(--muted); }
+.okpi--hero .okpi__t { color: #fff; }
+.okpi__v { display: block; margin-top: 8px; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; position: relative; z-index: 1; }
+.okpi__v.is-orange { color: var(--orange); }
+.okpi__v.is-primary { color: var(--primary); }
+.okpi__v.is-green { color: var(--green); }
+.okpi__v.is-red { color: var(--red); }
+.okpi img { position: absolute; right: 12px; top: 22px; width: 92px; height: 76px; object-fit: contain; }
+
+.ocard { background: #fff; border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; min-width: 0; }
+.ocard__h { display: flex; align-items: center; gap: 12px; min-height: 71px; margin: 0 24px; border-bottom: 1px solid var(--line); }
+.ocard__h h2 { flex: 1; font-size: 21px; font-weight: 700; }
+.ocard__b { padding: 16px 22px 20px; flex: 1; min-height: 0; }
+
+.otable { display: grid; gap: 0; }
+.otable__h { display: grid; align-items: center; gap: 12px; height: 42px; padding: 0 14px; border-radius: 7px; background: var(--bg); color: var(--muted); font-size: 14px; font-weight: 500; }
+.otable__r { display: grid; align-items: center; gap: 12px; min-height: 62px; padding: 6px 14px; border-bottom: 1px solid var(--line); text-align: left; font-size: 15px; width: 100%; }
+button.otable__r:hover { background: #f7faff; }
+.otable__r.is-on { background: var(--soft); border-radius: 8px; }
+
+.ofoot { display: flex; justify-content: space-between; align-items: center; height: 64px; padding: 0 52px; font-size: 13px; color: var(--deep); font-weight: 500; background: linear-gradient(rgba(242, 246, 252, 0.7), rgba(242, 246, 252, 0.7)), url("/art/visual/river-day.jpg") 0 62% / 100% auto no-repeat; }
+
+/* 登录 */
+.ogate { min-height: 100vh; display: grid; place-items: center; padding: 20px; background: linear-gradient(rgba(242, 246, 252, 0.82), rgba(242, 246, 252, 0.95)), url("/art/visual/river-day.jpg") center / cover; }
+.login { width: min(400px, 100%); display: grid; gap: 12px; padding: 28px 28px 22px; background: #fff; border-radius: 18px; box-shadow: var(--shadow-lg); }
+.login__logo { width: 150px; }
+.login h1 { font-size: 22px; }
+.login label { display: grid; gap: 6px; font-weight: 500; font-size: 14px; }
+.login__back { text-align: center; font-size: 13px; }
+.ogate--m { align-items: start; padding-top: 40px; }
+
+/* 1280 宽时收紧 */
+@media (max-width: 1340px) {
+  .onav, .ofoot { padding: 0 28px; }
+  .omain { padding: 16px 28px 22px; }
+  .onav__m { width: 96px; }
+}

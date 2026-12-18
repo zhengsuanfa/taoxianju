@@ -1,0 +1,5 @@
+/* 全局补充：换页淡入；截图模式关闭动画 */
+#root { min-height: 100vh; }
+.page-in { animation: pageIn 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } }
+html.calm *, html.calm *::before, html.calm *::after { animation: none !important; transition: none !important; }
