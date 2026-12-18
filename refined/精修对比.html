@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>陶仙居 · 青花江城 精修对比</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(160deg,#fffbf4,#edf4fc 51%,#dae7f8);color:#112d59;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;min-height:100vh}
+main{max-width:1360px;margin:0 auto;padding:22px 4vw 16px}header,nav,.tools,.line{display:flex;align-items:center;gap:8px}header,.line{justify-content:space-between;flex-wrap:wrap}
+h1{font-size:24px;margin:0;font-family:STSong,"Songti SC",serif}h1 span{font:600 11px system-ui;color:#fff;background:#c44828;letter-spacing:1px;padding:3px 6px;border-radius:5px;vertical-align:4px}
+button{font:inherit;background:none;border:0;padding:7px 16px;border-radius:8px;color:#465971;cursor:pointer;white-space:nowrap}nav,.tools{background:#ffffffba;padding:3px;border:1px solid #cedced;border-radius:11px;gap:1px}
+button[aria-pressed=true]{background:#113e91;color:white}
+.line{margin:14px 0 16px;gap:10px;color:#495d79}.tools button{font-size:13px;padding:5px 11px}
+#images{display:flex;justify-content:center;align-items:flex-start;gap:clamp(8px,2vw,30px)}figure{margin:0;display:flex;flex-direction:column;align-items:center;min-width:0;flex:1}
+figure:not(.wide){max-width:378px}a{display:block;cursor:zoom-in;text-align:center;width:100%}img{display:block;max-height:calc(100vh - 205px);max-width:100%;width:auto;margin:auto;border-radius:12px;box-shadow:0 8px 28px #172f6f1a}
+figcaption{font-size:13px;color:#516789;margin:0 0 9px}figure:last-child figcaption{font-weight:650;color:#0e468f}
+footer{text-align:center;font-size:12px;color:#577091;margin:18px 0}
+@media(max-width:720px){main{padding:16px 12px}header{justify-content:center}.line{flex-direction:column-reverse;align-items:center}.line div:first-child{font-size:13px}#images:has(.wide){flex-direction:column}figure.wide{width:100%}button{padding:6px 12px}img{max-height:72vh;border-radius:7px}figcaption{font-size:12px}}
+</style>
+<main><header><h1>陶仙居 · 青花江城 <span>精修 02</span></h1><nav id="tab"><button>扫码点单</button><button>街坊会员卡</button><button>经营日报</button></nav></header>
+<div class="line"><div id="copy"></div><div class="tools" id="mode"><button>前后对比</button><button>只看新版</button><button>只看原版</button></div></div>
+<div id="images"></div><footer>点击图片打开原图　·　← → 切换页面　·　AI 生成设计预览，数据仅供演示</footer></main>
+<script>
+const names=["01-扫码点单","02-街坊会员卡","03-经营日报"],desc=['保留六行菜品和细结算栏，用青花江桥、手写店招和分类小图标区分层次。','去掉点单工具栏，先看余额、生日券和积分明细，提醒仍为未订阅。','用深蓝突出收入，把采购、差额和销量并排，便于对照下方流水。'];
+let page=0,mode=innerWidth<=720?1:0;
+function draw(){
+for(let [key,num] of [['tab',page],['mode',mode]])document.querySelectorAll('#'+key+' button').forEach((b,i)=>{b.setAttribute('aria-pressed',i===num);b.onclick=()=>{if(key==='tab')page=i;else mode=i;draw()}});
+document.querySelector('#copy').textContent=desc[page];document.querySelector('#images').innerHTML=(mode===0?[0,1]:mode===1?[1]:[0]).map(v=>{const file=(v?'':'原版对照/')+names[page]+'.png',label=v?'新版 · 青花江城':'原版 · 紧凑布局';return '<figure class="'+(page===2?'wide':'')+'"><figcaption>'+label+'</figcaption><a href="'+file+'" target="_blank"><img alt="'+label+'" src="'+file+'"></a></figure>'}).join('')}
+document.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){page=(page+(e.key==='ArrowLeft'?2:1))%3;draw()}});draw()
+</script></html>

@@ -1,0 +1,121 @@
+{
+  "audit": {
+    "screenCount": 73,
+    "framesOnPage": 77,
+    "entryCount": 8,
+    "primary": {
+      "nodeId": "93:81",
+      "name": "00 · 演示目录"
+    },
+    "links": 500,
+    "texts": 2307,
+    "auto": 564,
+    "pics": 352,
+    "instances": 79,
+    "missing": [],
+    "bad": [],
+    "bounds": [],
+    "lost": [],
+    "checkedPaths": 16,
+    "missingHops": [],
+    "deliveries": {
+      "closeup": [
+        "approve:操作 · 店主确认发送"
+      ],
+      "receipt": [
+        "confirm:操作 · 店主确认发送"
+      ]
+    },
+    "emptyText": [],
+    "totals": [
+      [
+        "确认下单  ¥36"
+      ],
+      [
+        "确认下单  ¥32"
+      ],
+      [
+        "确认下单  ¥30"
+      ],
+      [
+        "确认下单  ¥24"
+      ]
+    ],
+    "assets": 10
+  },
+  "nodes": {
+    "home": "82:2",
+    "egg": "82:136",
+    "big": "82:274",
+    "updated": "82:389",
+    "chat": "82:523",
+    "checkout": "82:590",
+    "pack": "82:659",
+    "single": "82:728",
+    "done": "82:791",
+    "take": "82:850",
+    "only": "82:909",
+    "orders": "82:962",
+    "join": "85:40",
+    "club": "85:99",
+    "now": "85:178",
+    "used": "85:257",
+    "newbie": "85:335",
+    "use": "85:390",
+    "redeem": "85:458",
+    "coupon": "85:527",
+    "opt": "85:571",
+    "on": "85:623",
+    "off": "85:671",
+    "account": "85:723",
+    "voice": "86:48",
+    "check": "86:154",
+    "saved": "86:207",
+    "alert": "86:251",
+    "reply": "86:296",
+    "approve": "86:334",
+    "kitchen": "87:48",
+    "cook": "87:153",
+    "complete": "87:258",
+    "takeK": "87:363",
+    "oneK": "87:468",
+    "takeMade": "87:569",
+    "oneMade": "87:674",
+    "manage": "87:775",
+    "synced": "87:904",
+    "sold": "87:1033",
+    "stockmenu": "87:1162",
+    "day": "88:68",
+    "week": "88:198",
+    "prep": "88:318",
+    "plan": "88:417",
+    "buyers": "88:516",
+    "inbox": "89:73",
+    "imported": "89:183",
+    "draft": "89:293",
+    "confirm": "89:364",
+    "receipt": "89:449",
+    "closeup": "89:520",
+    "gallery": "89:591",
+    "posts": "89:646",
+    "poster1": "89:728",
+    "poster2": "89:738",
+    "poster3": "89:748",
+    "poster4": "89:758",
+    "poster5": "89:768",
+    "poster6": "89:778",
+    "poster7": "89:788",
+    "poster8": "89:798",
+    "poster9": "89:808",
+    "start": "93:81",
+    "empty": "93:139",
+    "cart0": "93:173",
+    "slip0": "93:214",
+    "cart1": "93:257",
+    "slip1": "93:298",
+    "cart2": "93:341",
+    "slip2": "93:382",
+    "cart3": "93:425",
+    "slip3": "93:466"
+  }
+}
