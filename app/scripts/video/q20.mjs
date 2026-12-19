@@ -433,14 +433,21 @@ try {
     await st.ring(K.locator('.s20-ai__src'));
     const se5 = st.say(N.e5);
     await sleep(1200);
-    await st.ring(K.locator('.s20-opt').first());
+    // 规则版本的第一版标题可能和原标题一样（点了不会有改动、也没有「撤销」）：挑第一版标题不同的
+    const diffAt = opts.findIndex((o) => o.t.trim() && o.t.trim() !== title0.trim());
+    const pi = diffAt >= 0 ? diffAt : 0;
+    await scrollWithin(K.locator('.s20-opt').nth(pi), 'center');
+    await st.ring(K.locator('.s20-opt').nth(pi));
     await sleep(1400);
-    await st.click(K.locator('.s20-opt').first().getByRole('button', { name: '用这一版' }));
+    await st.click(K.locator('.s20-opt').nth(pi).getByRole('button', { name: '用这一版' }));
     await scrollWithin(K.locator('#f-copy-title'), 'center');
-    must(await K.locator('#f-copy-title').inputValue() === opts[0].t.trim(), `「用这一版」把标题换成「${opts[0].t.trim()}」（未保存）`);
+    must(await K.locator('#f-copy-title').inputValue() === opts[pi].t.trim(), `「用这一版」把标题换成「${opts[pi].t.trim()}」（未保存）`);
     await st.ring(K.locator('#f-copy-title'));
     await sleep(1500);
-    await st.click(K.getByRole('button', { name: /撤销/ }));
+    if (diffAt >= 0) {
+      await st.click(K.getByRole('button', { name: /撤销/ }));
+      await sleep(500);
+    }
     must(await K.locator('#f-copy-title').inputValue() === title0 && piece('post1').version === 1, '撤销后恢复原配文，服务端图文 01 仍是第 1 版（模型结果只是候选）');
     await se5; await st.unring();
 
