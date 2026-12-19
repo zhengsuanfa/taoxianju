@@ -1,6 +1,7 @@
 // #21 老顾客复购助手 · 端到端检查（Playwright，真实页面点击）。
 // 用法：BASE=http://127.0.0.1:5181/ node scripts/check-21.mjs   （SHOTS=目录 时顺便截图）
 // 会先重置 #21 演示数据（会员、积分、提醒、会员订单），跑完后再重置一次。
+// 到店提醒一段走真实 SAIG 模型：打开提醒页自动起草，要求返回 source = ai，正文和发给模型的内容都不含个人信息。
 import { chromium } from "playwright";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -103,7 +104,39 @@ try {
   check("单独授权：点「同意接收微信提醒」后才订阅，记录同意时间与内容", on.member.consent.subscribed && on.member.consent.wechat.at && /我同意/.test(on.member.consent.wechat.text || ""));
   await shot(p, "04a-已订阅");
 
+  // 打开提醒页：自动请 SAIG 起草一次（真实模型）；起草中正文显示占位
+  const drafts = [];
+  w.on("request", (r) => r.url().includes("/api/ai/task/member.remind") && drafts.push(r));
+  const draftRes = w.waitForResponse((r) => r.url().includes("/api/ai/task/member.remind"), { timeout: 90000 });
   await w.goto(BASE + "#/w/members?tab=remind");
+  const pending = await w.locator(".w21-ai .ai-badge.pending").waitFor({ timeout: 8000 }).then(() => true, () => false);
+  const busyBox = pending && (await w.locator(".w21-send textarea[aria-busy=true]").count()) === 1;
+  const res = await draftRes;
+  const dj = await res.json().catch(() => ({}));
+  const body = res.request().postDataJSON() || {};
+  await w.locator(".w21-ai .ai-badge.ai, .w21-ai .ai-badge.rule").first().waitFor({ timeout: 30000 });
+  const box = (await w.locator(".w21-send textarea").inputValue()).trim();
+  const badge = await w.locator(".w21-ai .ai-badge").first().innerText();
+  const PII = /M\d{4}|1[3-9]\d{9}|街坊\s*\d{3,4}/;
+  check(
+    "打开提醒页自动起草：真实模型返回 source = ai，页面显示 SAIG 徽标与接口返回的模型名",
+    pending && busyBox && dj.source === "ai" && Boolean(dj.model) && box === dj.text && /SAIG/.test(badge) && badge.includes(dj.model),
+    `起草中占位 ${pending ? "有" : "无"}；${dj.source}${dj.model ? " · " + dj.model : ""}${dj.error ? "（" + dj.error.friendly + "）" : ""}：${box}`,
+  );
+  check(
+    "发给模型的只有门店与活动信息，正文不含会员编号、手机号、昵称",
+    JSON.stringify(Object.keys(body.input || {})) === '["audience"]' && /陶仙居/.test(dj.context || "") && /积分每 100 分可抵 1 元/.test(dj.context || "") && !PII.test(dj.context || "") && !PII.test(box),
+    `页面请求 ${JSON.stringify(body)}`,
+  );
+  await w.getByRole("tab", { name: "会员与授权" }).click().catch(() => w.goto(BASE + "#/w/members?tab=list"));
+  await w.locator(".w21-members").waitFor();
+  await w.goto(BASE + "#/w/members?tab=remind");
+  await w.locator(".w21-send textarea").waitFor();
+  await w.waitForTimeout(1500);
+  const kept = (await w.locator(".w21-send textarea").inputValue()).trim();
+  check("自动起草只触发一次：切到别的标签再回来沿用草稿，不重复调用模型", drafts.length === 1 && kept === box, `member.remind 调用 ${drafts.length} 次`);
+  await shot(w, "04b-自动起草");
+
   await w.getByRole("button", { name: "先预览发送范围" }).click();
   await w.locator(".w21-preview").waitFor();
   const total = (await api(w, "GET", "members/list")).counts.all;
@@ -113,6 +146,13 @@ try {
   const camps = await api(w, "GET", "campaigns");
   const c0 = camps.campaigns[0];
   check("店主发送：只发给已同意的会员，未同意的全部拦截", c0.counts.delivered === subscribed && c0.counts.blocked === total - subscribed, `发送 ${c0.counts.delivered}（立即 ${c0.counts.sent} / 排队 ${c0.counts.scheduled}），拦截 ${c0.counts.blocked}，频率限制 ${c0.counts.limited}`);
+  const chip = await w.locator(".w21-camp", { hasText: "SAIG 起草" }).first().innerText({ timeout: 8000 }).catch(() => "");
+  check("发送记录：模型起草且店主没改 → 记为 SAIG 起草（带模型名）", c0.textSource === "ai" && c0.model === dj.model && /SAIG 起草/.test(chip), `textSource ${c0.textSource} · ${c0.model || "—"}`);
+  await w.locator(".w21-send textarea").fill(box + "周末见。");
+  const owned = await w.locator(".w21-ai .w21-owner").innerText().catch(() => "");
+  const ownPv = await api(w, "POST", "campaigns/remind", { preview: true, text: box + "周末见。", textSource: "owner" });
+  const tplPv = await api(w, "POST", "campaigns/remind", { preview: true });
+  check("店主改过正文 → 标「店主撰写」；不写正文 → 记为模板", owned === "店主撰写" && ownPv.textSource === "owner" && tplPv.textSource === "template", `页面 ${owned || "—"}，接口 ${ownPv.textSource} / ${tplPv.textSource}`);
   const mine = await api(p, "GET", `members/${myId}/messages`);
   check("未同意的新会员收件箱为空", mine.messages.length === 0);
   const demoBox = await api(p, "GET", "members/M0618/messages");

@@ -8,6 +8,7 @@ import { chat, stream, image, AiError, MESSAGES, parseJson, stats } from "./saig
 import { loadConfig, publicConfig } from "./config.mjs";
 import { tasks } from "./tasks/index.mjs";
 import { router } from "./app.mjs";
+import { currentOwner } from "./auth.mjs";
 import "./seed/index.mjs";
 import { freshen } from "./lib/reset.mjs";
 import { routes } from "./routes/index.mjs";
@@ -162,11 +163,19 @@ export async function handle(request, { ip = "" } = {}) {
       const task = tasks[name];
       if (!task) return json(404, { ok: false, code: "no_task", message: "没有这个任务：" + name });
       const input = body.input ?? {};
+      // 标了 owner 的任务（例如生图，按次计费）只给登录的店主用，并且只能为自己的店调用
+      let owner = null;
+      if (task.owner) {
+        owner = currentOwner(request);
+        if (!owner) return json(401, { ok: false, code: "login_required", message: "这个功能只给店主用，请先登录。" });
+        if (input.shop && input.shop !== owner.shopId) return json(403, { ok: false, code: "forbidden", message: "只能为自己的店调用。" });
+      }
       // 任务里并行发起、后来没人等的调用（例如客户端中途断开）不能变成未处理的 Promise 拒绝而拖垮进程
       const handled = (p) => (p.catch(() => {}), p);
       const ctx = {
         signal,
         cfg,
+        owner,
         parseJson,
         chat: (o) => handled(chat({ ...o, signal }, cfg)),
         stream: (o) => stream({ ...o, signal }, cfg),

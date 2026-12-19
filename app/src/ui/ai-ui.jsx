@@ -53,9 +53,10 @@ export function AiBadge({ source = "ai", model, ms, error, label }) {
       </span>
     );
   return (
-    <span className="ai-badge ai" title={"由 SAIG 大模型 " + (model || "") + " 生成"}>
+    <span className="ai-badge ai" title={model ? "由 SAIG 大模型 " + model + " 生成" : "由 SAIG 大模型生成"}>
       <Sparkles aria-hidden="true" />
-      {label || "SAIG"} · {model || "qwen4-max"}
+      {label || "SAIG"}
+      {model ? " · " + model : ""}
       {Number.isFinite(ms) && <em>{(ms / 1000).toFixed(1)}s</em>}
     </span>
   );

@@ -34,6 +34,8 @@ async function login(user, pass) {
   assert.equal(r.status, 200);
   return r.res.headers.get("set-cookie").split(";")[0];
 }
+// 测试里用到的个人信息：任何一样出现在发给模型的内容里都算泄露
+const PII_RX = /1[3-9]\d{9}|幸福小区|\d栋\d单元|王阿姨|李先生|lily_2024/;
 let u1, u2;
 before(async () => {
   u1 = await login("taoxianju", "txj-demo-2026");
@@ -59,6 +61,19 @@ test("50 条样本：36 好评 / 9 中评 / 5 差评，R050 待回复、R046 已
   assert.ok(byId.R050.tags.includes("漏送餐品"));
   assert.equal(byId.R046.status, "replied");
   assert.equal(r.body.items[0].id, "R050", "最新的在最前");
+  // 待回复的 4 条没有预置草稿（打开时由模型当场起草）；46 条已回复的是规则模板生成的示例回复，明确标出来源
+  const pending = r.body.items.filter((x) => x.status === "pending");
+  assert.deepEqual(pending.map((x) => x.id).sort(), ["R043", "R044", "R049", "R050"]);
+  assert.ok(pending.every((x) => !x.hasDraft), "待回复的样本不预置草稿");
+  const replied = r.body.items.filter((x) => x.status === "replied");
+  assert.equal(replied.length, 46);
+  assert.ok(replied.every((x) => x.replySeeded && x.replySource === "template"), "示例回复标为规则模板");
+  const d50 = await call("GET", "reviews/R050", undefined, u1);
+  assert.equal(d50.body.review.draft, null);
+  assert.equal(d50.body.check, null);
+  assert.equal(d50.body.review.suggestion.source, "rule", "还没起草时小陶建议只有规则提示");
+  assert.equal(d50.body.review.suggestion.label, "规则提示");
+  assert.ok(col("reviews").get("txj-R050").log.every((l) => l.t !== "drafted"), "R050 没有预置的起草记录");
   // 列表里不带真值
   assert.equal(byId.R050.truth, undefined);
   const bad = await call("GET", "reviews?filter=bad", undefined, u1);
@@ -105,6 +120,13 @@ test("回复草稿：规则版针对具体问题、无套话、无个人信息�
   const d = await call("POST", "reviews/R050/draft", { tone: "natural" }, u1);
   assert.equal(d.status, 200);
   assert.equal(d.body.draft.source, "rule");
+  // 模型不可用：草稿标规则版本并写明原因；小陶建议退回查表，标「规则提示」并写明原因
+  assert.match(d.body.draft.error, /SAIG_DISABLED/);
+  assert.equal(d.body.draft.advice, null);
+  assert.equal(d.body.suggestion.source, "rule");
+  assert.equal(d.body.suggestion.label, "规则提示");
+  assert.match(d.body.suggestion.error, /SAIG_DISABLED/);
+  assert.ok(d.body.suggestion.text.length > 4);
   assert.match(d.body.draft.text, /卤蛋/);
   assert.match(d.body.draft.text, /退款/);
   assert.ok(d.body.check.ok && d.body.check.piiOk);
@@ -122,6 +144,80 @@ test("回复草稿：规则版针对具体问题、无套话、无个人信息�
     assert.ok(!ck.warnings.some((w) => w.kind === "cliche" || w.kind === "similar"), `${r.no} ${text} ${ck.summary}`);
     made.push({ id: r.no, text });
   }
+});
+
+test("打开没有草稿的待回复评价：自动起草只做一次，已有草稿或正在起草都不重复调用", async () => {
+  const drafted = (id) => col("reviews").get("txj-" + id).log.filter((l) => l.t === "drafted").length;
+  assert.equal(col("reviews").get("txj-R044").draft, null);
+  // 两个页面同时打开（或 React 重复挂载）→ 两次 auto 请求，只起草一次
+  const [a, b] = await Promise.all([call("POST", "reviews/R044/draft", { auto: true }, u1), call("POST", "reviews/R044/draft", { auto: true }, u1)]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(a.body.draft.text, b.body.draft.text);
+  assert.equal(drafted("R044"), 1);
+  assert.equal(col("reviews").get("txj-R044").draftCount, 1);
+  assert.equal(col("reviews").get("txj-R044").log.find((l) => l.t === "drafted").auto, true);
+  // 已有草稿：再自动调用直接返回原草稿
+  const c = await call("POST", "reviews/R044/draft", { auto: true }, u1);
+  assert.equal(c.body.reused, true);
+  assert.equal(c.body.draft.text, a.body.draft.text);
+  assert.equal(drafted("R044"), 1);
+  // 店主主动「重新生成」不受影响
+  const m = await call("POST", "reviews/R044/draft", { tone: "short", again: true }, u1);
+  assert.equal(m.status, 200);
+  assert.equal(drafted("R044"), 2);
+  // 同一条正在起草（模型还没返回）：自动请求等那一次的结果，不另起一次
+  const G = globalThis.__txj19;
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const job = gate.then(() => ({ draft: { text: "进行中的那一次", source: "ai", model: "m" }, check: null, suggestion: null }));
+  G.drafting.set("txj-R043", job);
+  const waiting = call("POST", "reviews/R043/draft", { auto: true }, u1);
+  const mid = await call("GET", "reviews/R043", undefined, u1);
+  assert.equal(mid.body.review.drafting, true);
+  release();
+  const w = await waiting;
+  assert.equal(w.status, 200);
+  assert.equal(w.body.reused, true);
+  assert.equal(w.body.draft.text, "进行中的那一次");
+  assert.equal(drafted("R043"), 0, "没有另起一次起草");
+  G.drafting.delete("txj-R043");
+});
+
+test("模型起草：同一次调用返回回复和小陶建议；建议打码、去掉引导好评；提示词里只有打码后的评价", async () => {
+  const review = { id: "R900", text: "少送了一个卤蛋，电话13812345678", stars: 2, label: "bad", tags: ["漏送餐品"] };
+  let sent = null;
+  const stub = (data) => async (o) => ((sent = o), { data, model: "stub-model", ms: 12 });
+  const r = await t19.draftAI(review, { chat: stub({ refuse: false, reply: "卤蛋漏装了，抱歉。请在订单页申请这份卤蛋的退款，我们核对后同意。", advice: "先私信致歉，再核对打包清单" }) });
+  assert.equal(r.advice, "先私信致歉，再核对打包清单");
+  assert.equal(r.model, "stub-model");
+  assert.doesNotMatch(sent.user, /13812345678/, "发给模型的评价已打码");
+  assert.match(sent.system, /advice/);
+  // 评价、最近的回复（可能是店主改过的草稿）、补充要求、现有草稿里的个人信息都不发给模型
+  await t19.draftAI(
+    { id: "R901", text: "幸福小区5栋2单元301的王阿姨，电话13912345678，微信 lily_2024，卤蛋没给", stars: 1, label: "bad", tags: ["漏送餐品"] },
+    {
+      chat: stub({ reply: "卤蛋漏了，抱歉。请在订单页申请这份卤蛋的退款。", advice: "先私信致歉" }),
+      others: [{ id: "R049", text: "面软了抱歉，回电 13812345678，幸福小区3栋2单元502" }],
+      hint: "提一下 13700001111 那位顾客的单",
+      current: "李先生您好，卤蛋漏了，回电 13600002222",
+    },
+  );
+  const all = JSON.stringify([sent.system, sent.user]);
+  assert.doesNotMatch(all, PII_RX, "发给模型的内容不含个人信息");
+  assert.match(sent.user, /〔已隐去/);
+  const pii = await t19.draftAI(review, { chat: stub({ reply: "卤蛋漏了，抱歉。请在订单页申请这份卤蛋的退款。", advice: "打 13812345678 跟顾客道歉" }) });
+  assert.doesNotMatch(pii.advice, /13812345678/);
+  const induce = await t19.draftAI(review, { chat: stub({ reply: "卤蛋漏了，抱歉。请在订单页申请这份卤蛋的退款。", advice: "私信请顾客改一下评价" }) });
+  assert.equal(induce.advice, "", "引导改评价的建议直接丢弃，改用规则提示");
+  const none = await t19.draftAI(review, { chat: stub({ reply: "卤蛋漏了，抱歉。请在订单页申请这份卤蛋的退款。" }) });
+  assert.equal(none.advice, "");
+  // 无状态任务在模型不可用时：草稿和建议都标规则并写原因
+  const t = await t19.default["review-reply"].run({ text: "面有点软。", stars: 3 }, { chat: () => Promise.reject(new Error("不应调用模型")), fail: (m) => { throw new Error(m); } });
+  assert.equal(t.source, "rule");
+  assert.match(t.error, /SAIG_DISABLED/);
+  assert.equal(t.advice.source, "rule");
+  assert.equal(t.advice.label, "规则提示");
 });
 
 test("检查：个人信息、套话、引导好评、超额补偿、极限词都能查出", () => {
@@ -291,6 +387,9 @@ test("导出登记表：CSV 带 BOM、评价已打码、含真值与模拟回执
   assert.match(r.res.headers.get("content-type"), /text\/csv/);
   assert.ok(r.body.startsWith("\ufeff编号,平台,星级"));
   assert.match(r.body, /R050,美团外卖（模拟）,2,/);
+  assert.ok(r.body.split("\r\n")[0].includes("回复来源"));
+  const r046 = r.body.split("\r\n").find((l) => l.startsWith("R046,"));
+  assert.match(r046, /示例回复（规则模板）/, "示例回复在登记表里标明是规则模板");
   assert.doesNotMatch(r.body, /138\s?7123|幸福小区3栋|王阿姨|lily_2024/);
   assert.match(r.body, /SIM-\d{8}-046/);
 });
@@ -302,4 +401,45 @@ test("模型分类不可用时：接口说明原因，列表继续用规则版�
   const rule = await call("POST", "reviews/classify", { engine: "rule" }, u1);
   assert.equal(rule.status, 200);
   assert.equal(rule.body.source, "rule");
+});
+
+test("隐私（接口层 spy）：自动起草、重新生成、小陶建议发给 SAIG 的只有打码后的文字", async () => {
+  const { loadConfig } = await import("../server/config.mjs");
+  // 顾客评价带手机号、门牌、称呼、微信号（模型不可用时先收进来：入库即打码）
+  const sim = await call("POST", "reviews/simulate", { text: "送到幸福小区5栋2单元301，王阿姨收的，电话13912345678，微信 lily_2024，卤蛋没给", stars: 1 }, u1);
+  assert.equal(sim.status, 200);
+  const id = sim.body.review.id;
+  // 另一条评价上店主存了一份带手机号的草稿（会作为「最近的回复」带给模型，用来避免雷同）
+  await call("PUT", "reviews/R049/draft", { text: "面软了抱歉，回电 13812345678，幸福小区3栋2单元502" }, u1);
+  // 打开模型：假的 SAIG 配置 + spy 截获发出去的请求体，不连网，也不用真实密钥
+  const bodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    bodies.push({ url: String(url), body: String(init?.body || "") });
+    const content = JSON.stringify({ refuse: false, reply: "卤蛋没装进去，抱歉。请在订单页对这份卤蛋申请退款，我们核对后同意。", advice: "先私信致歉，再核对打包清单" });
+    return new Response(JSON.stringify({ model: "spy-model", choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }), { headers: { "content-type": "application/json" } });
+  };
+  loadConfig({ fresh: true, env: { SAIG_API_KEY: "spy-key", SAIG_BASE_URL: "http://saig.invalid/v1", SAIG_MODEL: "spy-model", SAIG_DISABLED: "0", SAIG_KEYCHAIN: "off" } });
+  try {
+    assert.equal(t19.aiReady(), true);
+    const auto = await call("POST", `reviews/${id}/draft`, { auto: true }, u1);
+    assert.equal(auto.status, 200);
+    assert.equal(auto.body.draft.source, "ai");
+    assert.equal(auto.body.draft.model, "spy-model", "模型名取接口返回");
+    assert.equal(auto.body.suggestion.source, "ai");
+    assert.equal(auto.body.suggestion.text, "先私信致歉，再核对打包清单");
+    const again = await call("POST", `reviews/${id}/draft`, { tone: "sincere", again: true, hint: "提一下 13700001111 那位顾客的单", current: "李先生您好，回电 13600002222" }, u1);
+    assert.equal(again.status, 200);
+    assert.equal(bodies.length, 2, "自动起草 1 次 + 重新生成 1 次");
+    for (const b of bodies) {
+      assert.match(b.url, /saig\.invalid/);
+      const msgs = JSON.parse(b.body).messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
+      assert.doesNotMatch(msgs, PII_RX, "发给模型的内容不含个人信息");
+      assert.match(msgs, /〔已隐去手机号〕/, "评价以打码后的形式发送");
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    loadConfig({ fresh: true });
+  }
+  assert.equal(t19.aiReady(), false, "测试结束恢复 SAIG_DISABLED");
 });

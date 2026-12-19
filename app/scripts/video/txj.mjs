@@ -36,7 +36,7 @@ export function taskInfo(id) {
 /** 跑本题的检查脚本 / 单元测试，返回 { ok, pass, total, lines } */
 export function runCheck(id, base) {
   let out = '';
-  try { out = execFileSync(process.execPath, [`scripts/check-${id}.mjs`], { cwd: ROOT, env: { ...process.env, BASE: base + '/' }, encoding: 'utf8', timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  try { out = execFileSync(process.execPath, [`scripts/check-${id}.mjs`], { cwd: ROOT, env: { ...process.env, BASE: base + '/' }, encoding: 'utf8', timeout: 900000, stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch (e) { out = String(e.stdout || '') + String(e.stderr || ''); }
   const lines = out.split('\n').map((l) => l.trim()).filter(Boolean);
   const m = [...out.matchAll(/(\d+)\s*\/\s*(\d+)\s*(?:项)?\s*通过/g)].pop();

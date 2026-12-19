@@ -1,5 +1,6 @@
 // 18.02 拆分核对：语音原文（可朗读）、识别到 N 笔、逐笔修改 / 删除 / 重录、本次合计、确认入账。
-// 先出规则版本结果（瞬间），再请 SAIG 交叉核对；不一致的条目标黄，店主点「没问题」或修改后才能入账。
+// 整句和单笔重录都走 /ledger/parse mode "both"：SAIG 拆账为主，规则版本逐笔校验金额、类别、数量；
+// 不一致的条目标黄，店主点「没问题」或修改后才能入账。模型出错、超时或未配置时显示规则结果，徽标标「规则识别」并写原因。
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Trash2, Plus, Calendar, Play, Check as CheckIcon, AlertTriangle } from "lucide-react";
 import { api, useApi } from "../lib/api.js";
@@ -114,18 +115,36 @@ export function EntryForm({ entry, menu, onSave, onCancel, onDelete }) {
   );
 }
 
-/** 单笔重录：只说这一笔（「猪肉三百」），识别后替换 */
+/** 这次识别用的是什么：SAIG 拆账（附模型名、耗时）或规则版本（附原因） */
+const viaOf = (r) => ({ source: r.source === "ai" ? "ai" : "rule", model: r.model, ms: r.ms, error: r.error?.message || "" });
+
+/** 一笔的来源徽标（单笔重录后显示在卡片上） */
+function Via({ via }) {
+  if (!via) return null;
+  return via.source === "ai" ? (
+    <span className="l18-card__via">
+      <AiBadge source="ai" model={via.model} ms={via.ms} label="SAIG 重录" />
+    </span>
+  ) : (
+    <span className="l18-card__via">
+      <AiBadge source="rule" label="规则重录" />
+      {via.error && <span className="l18-badge__why">模型未参与：{via.error}</span>}
+    </span>
+  );
+}
+
+/** 单笔重录：只说这一笔（「猪肉三百」），和整句一样 SAIG 拆账 + 规则校验，识别后替换 */
 function Redo({ date, onDone, onCancel }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const L = useListen({ onFinal: (t) => setText(t) });
   async function run(t = text) {
-    if (!t.trim()) return;
+    if (!t.trim() || busy) return;
     setBusy(true);
     try {
-      const r = await api.post("ledger/parse", { text: t, mode: "rule", date });
+      const r = await api.post("ledger/parse", { text: t, mode: "both", date });
       if (!r.entries.length) toast("没有识别到账目，请换个说法", "warn");
-      else onDone(r.entries, t);
+      else onDone(r.entries, t, viaOf(r));
     } catch (e) {
       toast(e.message, "bad");
     } finally {
@@ -147,9 +166,14 @@ function Redo({ date, onDone, onCancel }) {
         )}
         <input value={L.listening ? L.text + L.interim : text} onChange={(e) => setText(e.target.value)} placeholder="或直接打字" onKeyDown={(e) => e.key === "Enter" && run()} />
         <Btn size="sm" onClick={() => run()} disabled={busy || !text.trim()}>
-          识别
+          {busy ? "识别中…" : "识别"}
         </Btn>
       </div>
+      {busy && (
+        <p className="l18-redo__wait" role="status">
+          正在识别这一笔…
+        </p>
+      )}
       {L.error && <p className="bad">{L.error}</p>}
       <button className="btn btn--plain" onClick={onCancel}>
         不重录了
@@ -194,6 +218,7 @@ function EntryCard({ e, i, menu, editing, redoing, onEdit, onRedo, onDel, onSave
               <b className={cx("l18-card__amt", t.sign > 0 ? "is-in" : "is-out")}>{e.amount != null ? yuan(e.amount) : "¥ ?"}</b>
             </div>
           </div>
+          <Via via={e.via} />
           {(warn.length > 0 || info.length > 0) && (
             <ul className="l18-flags">
               {warn.map((f, k) => (
@@ -251,25 +276,18 @@ export function CheckPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, date, entries, status]);
 
+  // SAIG 拆账为主、规则校验（一次请求）；模型不可用时服务端返回规则结果并写明原因
   async function parse(t = text, d = date) {
     touched.current = false;
-    setStatus({ phase: "rule" });
+    setEntries(null);
+    setStatus({ phase: "parse" });
     try {
-      const r = await api.post("ledger/parse", { text: t, mode: "rule", date: d || undefined });
+      const r = await api.post("ledger/parse", { text: t, mode: "both", date: d || undefined });
       setEntries(r.entries);
-      setStatus({ source: "rule", phase: "ai" });
+      setStatus(r.source === "ai" ? { source: "ai", model: r.model, ms: r.ms, agree: r.agree, differ: r.differ } : { source: "rule", error: r.error || null });
     } catch (e) {
-      setStatus({ source: "rule", error: { message: e.message } });
-      return;
-    }
-    try {
-      const a = await api.post("ledger/parse", { text: t, mode: "both", date: d || undefined });
-      if (a.source === "ai") {
-        if (!touched.current) setEntries(a.entries);
-        setStatus({ source: "ai", model: a.model, ms: a.ms, agree: a.agree, differ: a.differ, ignored: touched.current });
-      } else setStatus({ source: "rule", error: a.error });
-    } catch (e) {
-      setStatus({ source: "rule", error: { message: e.message } });
+      setEntries([]);
+      setStatus({ source: "fail", error: { message: e.message } });
     }
   }
   useEffect(() => {
@@ -278,7 +296,7 @@ export function CheckPage() {
     else if (draft.status?.phase) {
       // 上次识别到一半页面就刷新了：没改过就重新识别，改过就保留店主的修改
       if (!draft.touched) parse(draft.text, draft.date);
-      else setStatus({ source: "rule", error: { message: "页面刷新，模型核对中断" } });
+      else setStatus({ source: "kept", error: { message: "页面刷新，识别中断，保留了你的修改" } });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -396,21 +414,32 @@ export function CheckPage() {
           <h2>
             识别到 <em>{entries ? list.length : "…"}</em> 笔
           </h2>
-          <span>{pendingN ? `${pendingN} 笔待核对` : "待确认"}</span>
+          <span>{!entries ? "识别中" : pendingN ? `${pendingN} 笔待核对` : "待确认"}</span>
         </div>
         <div className="l18-badge" role="status">
-          {status?.phase === "rule" ? (
-            <AiBadge source="pending" label="正在识别" />
-          ) : (
+          {status?.phase ? (
+            <AiBadge source="pending" label="正在识别…" />
+          ) : status?.source === "ai" ? (
+            <>
+              <AiBadge source="ai" model={status.model} ms={status.ms} label="SAIG 拆账" />
+              <span className={cx("l18-badge__chk", !status.agree && "is-warn")}>{status.agree ? "规则校验一致" : `规则校验：${status.differ} 笔不一致`}</span>
+            </>
+          ) : status?.source === "rule" ? (
             <>
               <AiBadge source="rule" label="规则识别" />
-              {status?.phase === "ai" && <AiBadge source="pending" label="SAIG 交叉核对中" />}
-              {status?.source === "ai" && <AiBadge source="ai" model={status.model} ms={status.ms} label={status.agree ? "SAIG 核对一致" : `SAIG 核对：${status.differ} 笔不一致`} />}
-              {status?.source === "rule" && status?.error && <span className="l18-badge__why">模型未参与核对：{status.error.message}</span>}
-              {status?.ignored && <span className="l18-badge__why">你已手动修改，未覆盖</span>}
+              <span className="l18-badge__why">模型未参与：{status.error?.message || "模型不可用"}</span>
             </>
-          )}
+          ) : status?.error ? (
+            <span className="l18-badge__why">{status.source === "fail" ? "识别失败：" : ""}{status.error.message}</span>
+          ) : null}
         </div>
+        {!entries && status?.phase && (
+          <div className="pane l18-wait" aria-hidden="true">
+            <span className="skeleton" />
+            <span className="skeleton" />
+            <span className="skeleton" />
+          </div>
+        )}
 
         {entries && !list.length && (
           <div className="pane l18-none">
@@ -436,25 +465,27 @@ export function CheckPage() {
               setRedoing(null);
             }}
             onOk={() => update(e.key, (x) => ({ ...x, ok: true }))}
-            onReplace={(news) => {
+            onReplace={(news, _t, via) => {
               touch();
-              setEntries((l) => l.flatMap((x) => (x.key === e.key ? news.map((n) => ({ ...n, date: n.date || date })) : [x])));
+              setEntries((l) => l.flatMap((x) => (x.key === e.key ? news.map((n) => ({ ...n, via, date: n.date || date })) : [x])));
               setRedoing(null);
             }}
           />
         ))}
-        <button
-          className="pane l18-add"
-          onClick={() => {
-            const b = blank(date);
-            touch();
-            setEntries((l) => [...(l || []), b]);
-            setRedoing(null);
-            setEditing(b.key);
-          }}
-        >
-          <Plus size={18} /> 补一笔
-        </button>
+        {entries && (
+          <button
+            className="pane l18-add"
+            onClick={() => {
+              const b = blank(date);
+              touch();
+              setEntries((l) => [...(l || []), b]);
+              setRedoing(null);
+              setEditing(b.key);
+            }}
+          >
+            <Plus size={18} /> 补一笔
+          </button>
+        )}
 
         <section className="pane l18-total" aria-label="本次合计">
           {out > 0 && (

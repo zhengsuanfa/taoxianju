@@ -220,3 +220,29 @@
 }
 .s20-nowrap { white-space: nowrap; }
 .s20-emsg { display: block; margin-bottom: 10px; color: var(--muted); }
+
+/* 文字来源（原稿 / 版本说明）、小陶写文案、小陶生成配图 */
+.s20-src-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--deep); }
+.s20-probs { margin: 0; padding-left: 18px; color: var(--red); display: grid; gap: 2px; }
+.s20-aiw p { color: var(--deep); }
+.s20-cand-tag { font-size: 12px; font-weight: 600; color: var(--primary); background: var(--soft); border-radius: 999px; padding: 3px 10px; }
+.s20-photo-now { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.s20-photo-now > b { font-size: 13px; color: var(--deep); }
+.s20-cand__g { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: start; }
+.s20-cand__img { position: relative; display: block; width: 96px; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; background: var(--bg); }
+.s20-cand__img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.s20-cand__img i,
+.s20-view__raw i { position: absolute; right: 6px; bottom: 6px; font-style: normal; font-size: 11px; font-weight: 800; color: #fff; background: #d7261e; border-radius: 999px; padding: 1px 7px; }
+.s20-cand__m { margin: 0; padding-left: 16px; display: grid; gap: 3px; color: var(--deep); word-break: break-all; }
+.s20-cand__m .ok { color: var(--green); }
+.s20-cand__m .bad { color: var(--red); }
+.s20-cand details p,
+.s20-ai__r details p { margin-top: 4px; max-height: 120px; overflow: auto; }
+.s20-cand summary,
+.s20-ai__r summary { cursor: pointer; color: var(--primary); }
+.s20-view__raw { position: relative; display: inline-block; }
+.s20-view__raw i { font-size: 16px; padding: 3px 12px; right: 12px; bottom: 12px; }
+.s20-src--gen { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.s20-gen__i { display: flex; gap: 10px; padding: 10px; border: 1px solid #dbe7fb; border-radius: 12px; min-width: 0; background: linear-gradient(180deg, #f4f8ff, #fff); }
+.s20-gen__i .s20-cand__img { flex: none; width: 66px; }
+.s20-gen__i > div { min-width: 0; display: grid; gap: 3px; align-content: start; }

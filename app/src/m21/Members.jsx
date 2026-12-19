@@ -8,6 +8,7 @@ import { api, useApi, useEvents } from "../lib/api.js";
 import { go } from "../lib/router.js";
 import { runTask } from "../ai.js";
 import { CONSENT_ACTIONS, dot, md, when } from "./lib.js";
+import { currentSource, draftFrom, sourceLabel, templateFrom } from "./source.js";
 import "./members.css";
 
 const RANGES = [7, 30, 90];
@@ -182,42 +183,91 @@ const AUD = [
   ["lapsed", "近 14 天没来过的会员"],
 ];
 
+// 本次打开工作台的提醒正文（模块级：切到别的标签再回来沿用，自动起草只触发一次）
+const draftStore = {
+  s: { audience: "all", text: "", base: null, drafting: false, auto: false },
+  subs: new Set(),
+  set(patch) {
+    this.s = { ...this.s, ...(typeof patch === "function" ? patch(this.s) : patch) };
+    this.subs.forEach((f) => f(this.s));
+  },
+};
+function useDraft() {
+  const [s, set] = useState(draftStore.s);
+  useEffect(() => {
+    draftStore.subs.add(set);
+    set(draftStore.s);
+    return () => draftStore.subs.delete(set);
+  }, []);
+  return s;
+}
+
+/**
+ * 请 SAIG 起草正文（任务 member.remind；服务端只把门店菜单、营业时间和会员规则发给模型）。
+ * auto = 打开提醒页时的自动起草：期间正文显示占位，失败时退回模板并写明原因。
+ * 手动「小陶帮写」失败时保留店主当前的正文。
+ */
+async function draftRemind(audience, template, { auto = false } = {}) {
+  if (draftStore.s.drafting || (auto && draftStore.s.auto)) return null;
+  draftStore.set(auto ? { drafting: true, auto: true, text: "", base: null } : { drafting: true });
+  let next;
+  try {
+    next = draftFrom(await runTask("member.remind", { audience }), template);
+  } catch (e) {
+    next = templateFrom(template, e);
+  }
+  draftStore.set((s) => {
+    if (auto || next.source === "ai") return { drafting: false, text: next.text, base: next };
+    const keepTemplate = currentSource(s.base, s.text) === "template";
+    return { drafting: false, base: keepTemplate ? { ...s.base, error: next.error } : s.base };
+  });
+  return next;
+}
+
+function SourceTag({ source, base }) {
+  if (source === "pending") return <AiBadge source="pending" label="SAIG 正在起草…" />;
+  if (source === "ai") return <AiBadge source="ai" model={base?.model} ms={base?.ms} />;
+  if (source === "template") return <AiBadge source="rule" label="模板" error={base?.error} />;
+  if (source === "owner") return <Chip tone="gray" className="w21-owner">店主撰写</Chip>;
+  return null;
+}
+
 function RemindTab({ tick }) {
   const list = useApi("campaigns", [tick]);
   const opts = list.data?.options;
-  const [audience, setAudience] = useState("all");
-  const [text, setText] = useState("");
-  const [src, setSrc] = useState(null); // { source, model, ms, error }
-  const [drafting, setDrafting] = useState(false);
+  const { audience, text, base, drafting } = useDraft();
+  const source = drafting ? "pending" : currentSource(base, text);
   const [preview, setPreview] = useState(null);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const tplOf = (a) => opts?.templates?.[a] || opts?.defaultText || "";
+  // 打开提醒页：自动请 SAIG 起草一次
   useEffect(() => {
-    if (opts && !text) setText(opts.defaultText);
+    if (opts && !draftStore.s.auto) draftRemind(draftStore.s.audience, tplOf(draftStore.s.audience), { auto: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts]);
   useEffect(() => setPreview(null), [audience, text]);
 
-  async function draft() {
-    setDrafting(true);
-    setSrc({ source: "pending" });
-    try {
-      const r = await runTask("member.remind", { audience });
-      setText(r.text);
-      setSrc({ source: r.source, model: r.model, ms: r.ms, error: r.error });
-    } catch (e) {
-      setSrc({ source: "rule", error: { friendly: e.friendly || e.message } });
-      toast("小陶暂时写不了，已保留当前正文", "warn");
-    } finally {
-      setDrafting(false);
-    }
+  function pickAudience(a) {
+    draftStore.set((s) => {
+      // 正文还是模板原文：换成这类会员的模板
+      if (!s.drafting && currentSource(s.base, s.text) === "template") {
+        const t = tplOf(a);
+        return { audience: a, text: t, base: { ...s.base, text: t } };
+      }
+      return { audience: a };
+    });
+  }
+  async function redraft() {
+    const next = await draftRemind(audience, tplOf(audience));
+    if (next && next.source !== "ai") toast("小陶暂时写不了，已保留当前正文：" + (next.error?.friendly || "模型暂不可用"), "warn");
   }
   // 小屏时预览 / 结果可能在卡片可视区下方：出现时滚到可见处
   const reveal = useCallback((el) => el?.scrollIntoView({ block: "nearest", behavior: "smooth" }), []);
   async function run(isPreview) {
     setBusy(true);
     try {
-      const j = await api.post("campaigns/remind", { audience, text, preview: isPreview, textSource: src?.source === "ai" ? "ai" : src?.source === "rule" ? "rule" : "owner" });
+      const j = await api.post("campaigns/remind", { audience, text, preview: isPreview, textSource: source, model: source === "ai" ? base?.model : undefined });
       if (isPreview) {
         setPreview(j);
         setResult(null);
@@ -242,7 +292,7 @@ function RemindTab({ tick }) {
           <span className="w21-label">发给谁</span>
           <div className="w21-seg" role="radiogroup">
             {AUD.map(([k, t]) => (
-              <button key={k} role="radio" aria-checked={audience === k} className={cx(audience === k && "is-on")} onClick={() => setAudience(k)}>
+              <button key={k} role="radio" aria-checked={audience === k} className={cx(audience === k && "is-on")} onClick={() => pickAudience(k)}>
                 {t}
               </button>
             ))}
@@ -252,20 +302,30 @@ function RemindTab({ tick }) {
           <span className="w21-label">
             正文 <small className={cx(len > 80 && "bad")}>{len}/80</small>
           </span>
-          <textarea rows={2} value={text} maxLength={120} onChange={(e) => (setText(e.target.value), setSrc(null))} />
+          <textarea
+            rows={2}
+            value={text}
+            maxLength={120}
+            readOnly={drafting}
+            aria-busy={drafting || undefined}
+            className={cx(drafting && "is-drafting")}
+            placeholder={drafting ? "SAIG 正在按本店菜单和会员规则起草正文…" : "写一句给街坊的到店提醒"}
+            onChange={(e) => draftStore.set({ text: e.target.value })}
+          />
         </label>
         <div className="w21-ai">
-          <Btn variant="soft" size="sm" onClick={draft} disabled={drafting}>
-            <Sparkles size={15} /> {drafting ? "小陶在写…" : "小陶帮写"}
+          <Btn variant="soft" size="sm" onClick={redraft} disabled={drafting || !opts}>
+            <Sparkles size={15} /> 小陶帮写
           </Btn>
-          {src && <AiBadge {...src} label={src.source === "rule" ? "规则模板" : undefined} />}
+          <SourceTag source={source} base={base} />
           <span className="w21-foot">发送时自动附上：{opts?.footer}</span>
         </div>
+        <p className="w21-foot">小陶起草时只用本店菜单、营业时间和会员规则，不读取任何会员信息；改过的正文记为「店主撰写」。</p>
         <p className="w21-guard">
           <ShieldCheck size={16} /> 只发给已同意的会员（按各自选的渠道、频率、时段）；未同意的一律拦截，不进收件箱。
         </p>
         {!preview && !result && (
-          <Btn size="lg" block disabled={busy || !len || len > 80} onClick={() => run(true)}>
+          <Btn size="lg" block disabled={busy || drafting || !len || len > 80} onClick={() => run(true)}>
             {busy ? "计算中…" : "先预览发送范围"}
           </Btn>
         )}
@@ -297,7 +357,7 @@ function RemindTab({ tick }) {
               <Btn variant="ghost" onClick={() => setPreview(null)}>
                 返回修改
               </Btn>
-              <Btn disabled={busy || !preview.counts.delivered} onClick={() => run(false)}>
+              <Btn disabled={busy || drafting || !preview.counts.delivered} onClick={() => run(false)}>
                 {preview.counts.delivered ? `确认发送给 ${preview.counts.delivered} 位已同意会员` : "没有可发送的会员"}
               </Btn>
             </div>
@@ -341,7 +401,7 @@ function RemindTab({ tick }) {
               <header>
                 <b>{when(c.at)}</b>
                 <Chip tone="soft">{c.audienceName}</Chip>
-                <Chip tone="gray">{c.textSource === "ai" ? "SAIG 起草" : c.textSource === "rule" ? "规则模板" : "店主撰写"}</Chip>
+                <Chip tone="gray">{sourceLabel(c.textSource, c.model)}</Chip>
               </header>
               <p>{c.text}</p>
               <div className="w21-camp__n">

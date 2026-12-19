@@ -2,7 +2,7 @@
 // 红线「账目数据只存在店主自己的账户」：每个接口先 c.need()，所有读写都只按 c.owner.id 过滤；
 // 别人的条目一律当作不存在（404），导出 CSV 也一样。每次写入后推送 owner:<店主> 的 ledger.update，手机记账、电脑日报实时同步。
 //
-//   POST   /ledger/parse              口述 → 待确认条目（不入账）{ text, mode: rule|ai|both, date }
+//   POST   /ledger/parse              口述 → 待确认条目（不入账）{ text, mode: both（默认：模型为主、规则校验）|ai|rule, date }
 //   POST   /ledger/entries            确认入账（批量）
 //   PUT    /ledger/entries/:id        修改一条
 //   DELETE /ledger/entries/:id        删除一条
@@ -15,9 +15,9 @@
 //   GET    /ledger/prep/reason        备料的通俗理由（模型写，规则兜底）
 //   POST   /ledger/prep/save          保存备料清单
 //   GET    /ledger/plans              已保存的清单
-//   GET/PUT /ledger/settings          天气系数、每碗用料、天气来源
+//   GET/PUT /ledger/settings          天气系数、每碗用料、天气来源（默认实时预报）
 //   GET    /ledger/selftest?mode=     10 句语音记账测试
-//   GET    /weather/tomorrow          武汉明日天气（Open-Meteo，3 秒超时，失败用店主设定）
+//   GET    /weather/tomorrow          门店所在城市明日天气（Open-Meteo，5 秒超时，失败用店主设定）
 import { HttpError, json } from "../app.mjs";
 import { col, seeder, uid } from "../store.mjs";
 import { today, addDays, diffDays, dateOf, timeOf } from "../clock.mjs";
@@ -26,7 +26,7 @@ import { registerReset } from "../lib/reset.mjs";
 import { loadConfig } from "../config.mjs";
 import { ledgerSeed, settingsSeed, defaultSettings, DEFAULT_FACTORS } from "../seed/18-ledger.mjs";
 import { VOICE_TESTS } from "../seed/18-voice-tests.mjs";
-import { parseRule, parseModel, crossCheck, judge, explainPrep, ruleReason, fmtNum } from "../tasks/t18.mjs";
+import { parseRule, parseModel, checkByRule, judge, explainPrep, ruleReason, fmtNum } from "../tasks/t18.mjs";
 
 /* ---------- 种子与重置 ---------- */
 const G = (globalThis.__txj18 ||= { weather: null, reasons: new Map(), selftest: {} });
@@ -147,36 +147,105 @@ function settingsOf(owner) {
   return d;
 }
 
-/* ---------- 天气 ---------- */
-const WMO = (c) =>
-  c <= 1 ? "晴" : c === 2 ? "多云" : c === 3 ? "阴" : c === 45 || c === 48 ? "雾" : c >= 51 && c <= 57 ? "小雨" : c === 61 || c === 66 ? "小雨" : c === 63 || c === 67 || c === 81 ? "中雨" : c === 65 || c === 82 ? "大雨" : c === 71 || c === 77 || c === 85 ? "小雪" : c === 73 ? "中雪" : c === 75 || c === 86 ? "大雪" : c === 80 ? "阵雨" : c >= 95 ? "雷阵雨" : "阴";
-const FORECAST = "https://api.open-meteo.com/v1/forecast?latitude=30.59&longitude=114.30&daily=weathercode,precipitation_sum,temperature_2m_max,temperature_2m_min&timezone=Asia%2FShanghai";
+/* ---------- 天气：Open-Meteo 实时预报（默认），失败时按店主设定 ---------- */
+// 门店位置默认武汉（陶仙居所在城市），可用环境变量 TXJ_WEATHER_CITY / TXJ_WEATHER_LAT / TXJ_WEATHER_LON 改。
+// 请求里只有经纬度和要哪些字段，不带任何店主、账目或顾客数据。
+// TXJ_WEATHER=off：不联网（单元测试、需要固定数字的检查），按店主设定；测试也可以用 setWeatherFetch 注入假的预报。
+const envNum = (v, d) => (v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
+export const weatherPlace = () => ({
+  city: process.env.TXJ_WEATHER_CITY || "武汉",
+  lat: envNum(process.env.TXJ_WEATHER_LAT, 30.59),
+  lon: envNum(process.env.TXJ_WEATHER_LON, 114.3),
+});
+const weatherTimeout = () => Math.min(5000, Math.max(50, envNum(process.env.TXJ_WEATHER_TIMEOUT_MS, 5000)));
+const weatherOff = () => process.env.TXJ_WEATHER === "off" || process.env.TXJ_OFFLINE === "1";
 
-/** Open-Meteo 武汉 7 天预报（缓存 30 分钟；3 秒超时） */
-async function forecast() {
-  if (G.weather && Date.now() - G.weather.at < 30 * 60000) return G.weather;
-  if (process.env.TXJ_OFFLINE === "1") throw new Error("离线模式，不请求实时天气");
-  const r = await fetch(FORECAST, { signal: AbortSignal.timeout(3000), headers: { accept: "application/json" } });
-  if (!r.ok) throw new Error("天气服务返回 " + r.status);
-  const j = await r.json();
-  const d = j.daily;
-  if (!Array.isArray(d?.time)) throw new Error("天气服务返回格式不对");
-  const days = d.time.map((t, i) => ({ date: t, code: d.weathercode[i], label: WMO(d.weathercode[i]), precip: d.precipitation_sum[i], tmax: d.temperature_2m_max[i], tmin: d.temperature_2m_min[i] }));
-  G.weather = { at: Date.now(), days };
-  return G.weather;
+/**
+ * WMO 天气代码 + 当天降水量（毫米）→ 系数表里的天气。
+ * 雨按 24 小时降水量分级：< 10 毫米小雨（阵雨类仍叫阵雨）、10–25 中雨、≥ 25 大雨；没有降水量时按代码；雪和雷雨按代码。
+ * 晴 / 多云 / 阴 / 雾的代码但预报降水 ≥ 1 毫米，按小雨算。
+ */
+export function weatherLabel(code, precip) {
+  const c = Number(code);
+  if (code === null || code === undefined || !Number.isFinite(c)) return null;
+  const p = precip === null || precip === undefined || !Number.isFinite(Number(precip)) ? null : Number(precip);
+  // light：降水 < 10 毫米时的叫法；byCode：没有降水量时按代码的叫法
+  const rain = (light, byCode) => (p === null ? byCode : p >= 25 ? "大雨" : p >= 10 ? "中雨" : light);
+  if (c >= 95) return "雷阵雨";
+  if (c === 71 || c === 77 || c === 85) return "小雪";
+  if (c === 73) return "中雪";
+  if (c === 75 || c === 86) return "大雪";
+  if (c >= 80 && c <= 82) return rain("阵雨", c === 82 ? "大雨" : "阵雨");
+  if (c >= 51 && c <= 67) return rain("小雨", c === 63 || c === 67 ? "中雨" : c === 65 ? "大雨" : "小雨");
+  const dry = c <= 1 ? "晴" : c === 2 ? "多云" : c === 45 || c === 48 ? "雾" : "阴";
+  return p !== null && p >= 1 ? "小雨" : dry;
 }
 
-/** 某天用什么天气：店主设定，或实时预报（失败回到店主设定，并写清原因） */
+let injectedFetch = null;
+/** 测试用：注入天气获取函数 (url) => Open-Meteo 格式的 JSON；传 null 恢复真实请求 */
+export function setWeatherFetch(fn) {
+  injectedFetch = typeof fn === "function" ? fn : null;
+  G.weather = null;
+}
+
+async function getForecastJson(url) {
+  if (injectedFetch) return injectedFetch(url);
+  if (weatherOff()) throw Object.assign(new Error("实时天气已关闭（TXJ_WEATHER=off）"), { code: "off" });
+  const r = await fetch(url, { signal: AbortSignal.timeout(weatherTimeout()), headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error("天气服务返回 " + r.status);
+  return r.json();
+}
+
+/** 门店所在城市 7 天预报：成功缓存 30 分钟；失败记 1 分钟，期间不再重复等待 */
+async function forecast() {
+  const place = weatherPlace();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&daily=weather_code,precipitation_sum,temperature_2m_max,temperature_2m_min&timezone=Asia%2FShanghai`;
+  const hit = G.weather;
+  if (hit?.url === url && hit.ok && Date.now() - hit.at < 30 * 60000) return hit;
+  if (hit?.url === url && hit.failed && Date.now() - hit.at < 60000) throw hit.failed;
+  const ms = weatherTimeout();
+  let timer;
+  try {
+    const j = await Promise.race([
+      getForecastJson(url),
+      new Promise((_, rej) => (timer = setTimeout(() => rej(Object.assign(new Error("timeout"), { name: "TimeoutError" })), ms))),
+    ]);
+    const d = j?.daily;
+    const codes = d?.weather_code || d?.weathercode;
+    if (!Array.isArray(d?.time) || !Array.isArray(codes)) throw new Error("天气服务返回格式不对");
+    const at = (k, i) => (Array.isArray(d[k]) ? d[k][i] : null);
+    const days = d.time.map((t, i) => ({ date: t, code: codes[i], precip: at("precipitation_sum", i), tmax: at("temperature_2m_max", i), tmin: at("temperature_2m_min", i), label: weatherLabel(codes[i], at("precipitation_sum", i)) }));
+    G.weather = { url, ok: true, at: Date.now(), place, days };
+    return G.weather;
+  } catch (e) {
+    const err = e?.name === "TimeoutError" || e?.name === "AbortError" ? Object.assign(new Error(`${Math.round(ms / 100) / 10} 秒没有响应`), { code: "timeout" }) : e instanceof Error ? e : new Error(String(e));
+    G.weather = { url, failed: err, at: Date.now() };
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 某天用什么天气。默认用实时预报；取不到（关闭、超时、网络错误、预报里没有这一天）时按店主设定的天气，
+ * 店主也没设定就按平常客流（系数 1）。返回里 source 是 live / owner / default，fallback 和 error 写明为什么没用实时预报。
+ */
 async function weatherFor(settings, date) {
-  const manual = { label: settings.manualWeather || "多云", source: "owner", sourceText: "店主设定（模拟天气）", city: settings.city || "武汉" };
-  if (settings.weatherSource !== "live") return manual;
+  const place = weatherPlace();
+  const owner = settings.manualWeather && settings.manualWeather in DEFAULT_FACTORS ? settings.manualWeather : null;
+  const fallback = (why) =>
+    owner
+      ? { label: owner, source: "owner", sourceText: why ? "天气获取失败，按店主设定" : "店主设定", city: place.city, ...(why ? { fallback: true, error: `天气获取失败（${why}），按店主设定的「${owner}」算` } : {}) }
+      : { label: "天气未知", source: "default", sourceText: why ? "天气获取失败，按平常客流" : "店主没设定天气，按平常客流", city: place.city, fallback: true, error: why ? `天气获取失败（${why}），店主也没设定天气，按平常客流算（系数 1）` : "店主没设定天气，按平常客流算（系数 1）" };
+  if (settings.weatherSource === "owner") return fallback(null);
   try {
     const f = await forecast();
     const d = f.days.find((x) => x.date === date);
-    if (!d) return { ...manual, error: "实时预报只覆盖今天起 7 天，这一天用店主设定的天气" };
-    return { label: d.label, source: "live", sourceText: "Open-Meteo 实时预报", city: "武汉", code: d.code, precip: d.precip, tmax: d.tmax, tmin: d.tmin, fetchedAt: f.at };
+    if (!d) return fallback("实时预报里没有这一天");
+    if (!d.label) return fallback("天气代码不认识");
+    return { label: d.label, source: "live", sourceText: "Open-Meteo 实时预报", city: place.city, code: d.code, precip: d.precip, tmax: d.tmax, tmin: d.tmin, fetchedAt: f.at };
   } catch (e) {
-    return { ...manual, error: "实时预报获取失败（" + (e?.name === "TimeoutError" ? "3 秒超时" : e?.message || "网络错误") + "），已改用店主设定的天气" };
+    return fallback(e?.code === "off" ? "实时天气已关闭" : e?.message || "网络错误");
   }
 }
 
@@ -325,14 +394,18 @@ export default [
       const shop = col("shops").get(owner.shopId);
       const rule = parseRule(text, menu);
       const withDate = (list) => list.map((e) => ({ ...e, date: addDays(base, e.dateOffset || 0) }));
-      if (mode === "rule") return { text, date: base, normalized: rule.normalized, source: "rule", entries: withDate(rule.entries), rule: withDate(rule.entries), ms: rule.ms };
+      const byRule = (extra) => ({ text, date: base, normalized: rule.normalized, source: "rule", entries: withDate(rule.entries), rule: withDate(rule.entries), ms: rule.ms, ...extra });
+      if (mode === "rule") return byRule();
       try {
         const ai = await parseModel(text, menu, { signal: c.signal, shopName: shop?.name });
         if (mode === "ai") return { text, date: base, normalized: rule.normalized, source: "ai", model: ai.model, ms: ai.ms, entries: withDate(ai.entries), rule: withDate(rule.entries) };
-        const merged = crossCheck(rule.entries, ai.entries);
-        return { text, date: base, normalized: rule.normalized, source: "ai", model: ai.model, ms: ai.ms, agree: merged.every((e) => e.check === "agree"), differ: merged.filter((e) => e.check !== "agree").length, entries: withDate(merged), rule: withDate(rule.entries), ai: withDate(ai.entries) };
+        // 模型一笔都没拆出来、规则却听到了：这时页面上的账全是规则结果，如实标「规则」
+        if (!ai.entries.length && rule.entries.length) return byRule({ error: { code: "empty", message: "模型没有拆出账目，已改用规则版本" } });
+        // 模型为主、规则校验：账目用模型拆出的结果，规则逐笔核对金额、类别、数量
+        const merged = checkByRule(ai.entries, rule.entries);
+        return { text, date: base, normalized: rule.normalized, source: "ai", model: ai.model, ms: ai.ms, check: "rule", agree: merged.every((e) => e.check === "agree"), differ: merged.filter((e) => e.check !== "agree").length, entries: withDate(merged), rule: withDate(rule.entries), ai: withDate(ai.entries) };
       } catch (e) {
-        return { text, date: base, normalized: rule.normalized, source: "rule", entries: withDate(rule.entries), rule: withDate(rule.entries), ms: rule.ms, error: { code: e?.code || "error", message: e?.message || "模型不可用" } };
+        return byRule({ error: { code: e?.code || "error", message: e?.message || "模型不可用" } });
       }
     },
   ],
@@ -486,7 +559,7 @@ export default [
       const owner = c.need();
       const date = dateParam(c.query.date, addDays(today(), 1));
       const f = await prepFacts(owner, date, { bowls: c.query.bowls });
-      const k = JSON.stringify([owner.id, f.date, f.weather.label, f.factor, f.plan, f.basis.days.map((d) => d.bowls), f.items.map((i) => i.qty)]);
+      const k = JSON.stringify([owner.id, f.date, f.weather.label, f.weather.source, f.weather.fallback || false, f.factor, f.plan, f.basis.days.map((d) => d.bowls), f.items.map((i) => i.qty)]);
       const hit = G.reasons.get(k);
       if (hit && Date.now() - hit.at < 30 * 60000) return { ...hit.r, cached: true };
       const r = c.query.mode === "rule" ? { text: ruleReason(f), source: "rule", reason: "按要求使用规则版本" } : await explainPrep(f, { signal: c.signal });
@@ -529,12 +602,13 @@ export default [
       const cur = settingsOf(owner);
       const next = { ...cur };
       if (b.weatherSource !== undefined) {
-        if (!["owner", "live"].includes(b.weatherSource)) throw new HttpError(400, "bad_source", "天气来源只能是店主设定或实时预报。");
+        if (!["owner", "live"].includes(b.weatherSource)) throw new HttpError(400, "bad_source", "天气来源只能是实时预报或店主设定。");
         next.weatherSource = b.weatherSource;
       }
       if (b.manualWeather !== undefined) {
-        if (!(b.manualWeather in DEFAULT_FACTORS)) throw new HttpError(400, "bad_weather", "没有这种天气。");
-        next.manualWeather = b.manualWeather;
+        if (b.manualWeather === null || b.manualWeather === "") next.manualWeather = null; // 不设定：实时天气取不到时按平常客流
+        else if (!(String(b.manualWeather) in DEFAULT_FACTORS)) throw new HttpError(400, "bad_weather", "没有这种天气。");
+        else next.manualWeather = String(b.manualWeather);
       }
       if (b.factors !== undefined) {
         const f = { ...cur.factors };
@@ -625,7 +699,7 @@ export default [
       const s = settingsOf(owner);
       const date = addDays(today(), 1);
       const live = await weatherFor({ ...s, weatherSource: "live" }, date);
-      return { date, live, manual: s.manualWeather, using: s.weatherSource, factor: s.factors?.[live.label] ?? DEFAULT_FACTORS[live.label] ?? 1 };
+      return { date, live, place: weatherPlace().city, manual: s.manualWeather || null, using: s.weatherSource, factor: s.factors?.[live.label] ?? DEFAULT_FACTORS[live.label] ?? 1 };
     },
   ],
 ];

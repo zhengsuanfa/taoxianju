@@ -1,11 +1,12 @@
 // 大图浏览（设计稿 20.03–20.11）：九件成品逐张看，← → 切换，Esc 返回。
-// 默认看排好版的成品（与导出文件同一份矢量）；可切到「AI 原稿」看生成时的原图（原图里的字是模型画的，不用于印刷）。
+// 默认看排好版的成品（与导出文件同一份矢量）；可切到「底图原图」：预置图（设计阶段生成，原图里的字是模型画的，不用于印刷），
+// 或图文换上的 SAIG 现场生成配图（原图不含文字，这里叠一个「AI 生成」角标）。
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import { go } from "../lib/router.js";
 import { Btn, Loading, cx } from "../ui/kit.jsx";
 import { useStudio, renderCtx } from "./data.js";
-import { buildDoc, VIEW_ORDER, VIS } from "./scene.js";
+import { buildDoc, VIEW_ORDER, VIS, photoUrl } from "./scene.js";
 import { Preview, FontGate } from "./parts.jsx";
 import "./studio.css";
 
@@ -39,7 +40,7 @@ export function ViewerPage({ params, query }) {
             成品
           </button>
           <button role="radio" aria-checked={raw} className={cx(raw && "is-on")} onClick={() => setRaw(true)}>
-            AI 原稿
+            底图原图
           </button>
         </div>
         <span className="s20-view__n">{String(n).padStart(2, "0")} / 09</span>
@@ -51,8 +52,13 @@ export function ViewerPage({ params, query }) {
           ) : (
             <Loading />
           )
+        ) : raw && row?.photo ? (
+          <span className="s20-view__raw">
+            <img className="s20-view__img" src={photoUrl(row.photo)} alt={`${row.meta.name} 的配图：SAIG ${row.photo.model} 现场生成（AI 生成）`} />
+            <i aria-hidden="true">AI 生成</i>
+          </span>
         ) : raw ? (
-          <img className="s20-view__img" src={VIS[row.meta.visual].src} alt={`${row.meta.name} 的 AI 生成原稿（原图里的文字为模型绘制，仅作参考）`} />
+          <img className="s20-view__img" src={VIS[row.meta.visual].src} alt={`${row.meta.name} 的预置图（设计阶段 AI 生成，原图里的文字为模型绘制，仅作参考）`} />
         ) : (
           <FontGate>
             <Piece row={row} />
@@ -67,7 +73,14 @@ export function ViewerPage({ params, query }) {
       </button>
       <footer className="s20-view__cap">
         <span>
-          陶仙居 / {row?.meta?.name || "视觉预览"} · {raw ? "AI 原稿（原图文字由模型绘制，未用于印刷）" : row?.kind === "print" ? `${row.meta.spec} ${row.meta.size} · 图片由 AI 生成` : "1080 × 1440 px · 图片由 AI 生成"}
+          陶仙居 / {row?.meta?.name || "视觉预览"} ·{" "}
+          {raw
+            ? row?.photo
+              ? `SAIG ${row.photo.model} 现场生成的配图 · ${row.photo.w} × ${row.photo.h} px（AI 生成）`
+              : "预置图（设计阶段 AI 生成；原图文字由模型绘制，未用于印刷）"
+            : row?.kind === "print"
+              ? `${row.meta.spec} ${row.meta.size} · 图片由 AI 生成`
+              : `1080 × 1440 px · 图片由 AI 生成${row?.photo ? `（SAIG ${row.photo.model} 现场生成）` : ""}`}
         </span>
         {row && (
           <Btn size="sm" variant="ghost" onClick={() => go(row.kind === "print" ? "w/studio/print/" + row.piece : "w/studio/post/" + row.meta.n)}>

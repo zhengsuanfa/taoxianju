@@ -1,12 +1,13 @@
 # #20 门店海报和图文 · 素材来源与 AI 标识
 
-本表与工作台「标识与来源」页（`#/w/studio/audit`）、`GET /api/app/studio/sources` 同一份数据（`server/seed/20-sources.mjs`）。`scripts/20-export.mjs` 导出交付文件时会另外生成一份带每个文件 ProduceID 与读回结果的版本。
+本表与工作台「标识与来源」页（`#/w/studio/audit`）、`GET /api/app/studio/sources` 同一份数据（预置图：`server/seed/20-sources.mjs`；现场生成的配图：服务端数据 `studio_photos`，见第三节之后的「现场生成的配图」）。`scripts/20-export.mjs` 导出交付文件时会另外生成一份带每个文件 ProduceID 与读回结果的版本。
 
 ## 一、素材规则
 
-1. 只用本仓库里的 AI 生成图（public/art）与本工具绘制的矢量图形；不接受上传明星肖像、他人作品或网上找的图。
+1. 只用本仓库里的预置图（public/art，设计阶段 AI 生成）、本工具现场让 SAIG 生成的配图（仅小红书图文）与本工具绘制的矢量图形；不接受上传明星肖像、他人作品或网上找的图。
 2. 所有含 AI 生成图像的成品都带显式「AI 生成」标识（文字高度 ≥ 画面最短边的 5%，只能换角，不能关闭），导出文件写入隐式标识（PNG iTXt / PDF XMP 与文档信息 / SVG metadata）。
 3. 江景、碗、鱼籽外观均为 AI 生成的示意，不是门店实拍；发布前由店主核对实际菜品、价格、包装与门店信息。
+4. 页面标注：预置图标「预置图（设计阶段生成）」、种子文字标「原稿 · 预置文案」，不挂 AI 徽标；只有运行时调用模型产生的内容（「写 3 个版本」「小陶写文案」「小陶生成配图」）挂「SAIG · 模型名」徽标，模型名取接口返回值。显式「AI 生成」角标和隐式标识对两类图片都照常保留。
 
 ## 二、成品与所用素材
 
@@ -22,9 +23,11 @@
 | 20.10 | 图文 05 · 搭配 | 1080 × 1440 px | v08 AI 生成 + 矢量图形 | 右下角「AI 生成」，字高 57.2 px（最短边 5.3%） | PNG iTXt：AIGC、XML:com.adobe.xmp、Description、AIGC-Explicit |
 | 20.11 | 图文 06 · 打包 | 1080 × 1440 px | v09 AI 生成 + 矢量图形 | 右下角「AI 生成」，字高 57.2 px（最短边 5.3%） | PNG iTXt：AIGC、XML:com.adobe.xmp、Description、AIGC-Explicit |
 
+表中「图像」一栏是第 1 版原稿的预置图。图文 01–06 换上现场生成的配图后，该件的图像改为「SAIG 模型名 现场生成」，显式标识位置和字高不变，隐式标识的 ContentProducer 改写（见第五节）。
+
 显式标识可在四角之间换位置，不能关闭（服务端只接受 br / bl / tr / tl）；标识压到文字或二维码时印前检查会提示。
 
-## 三、AI 生成原稿（9 张）
+## 三、预置图（设计阶段生成，9 张）
 
 - 生成工具：ImageGen（文本生成图像，含参考图编辑）
 - 日期：2026-12-18，随设计包收录（taoxianju 仓库提交 a41b1d8）
@@ -81,6 +84,15 @@
 
 > Page 6: takeaway still life at a sunlit counter. Kraft paper takeout container with wheat noodles; three clear portion cups with meat sauce, orange fish roe and cucumber slivers; checked napkin; kraft bag with the blue smiling bowl icon. Headline “打包，酱面分开”, smaller “吃之前再拌匀” on an orange stripe.
 
+## 三之二、现场生成的配图（「小陶生成配图」，仅小红书图文）
+
+- 生成：店主在图文编辑器「配图」页点「小陶生成配图」，服务端调用 SAIG 生图接口（`studio.image`，模型名取接口返回值，当前配置为 qwen-image-2.0）。
+- 发出的内容：只有文字提示词（这张图的选题、菜单里的菜名与用料、构图、店主写的画面描述，画面描述先查个人信息和红线词）。不发照片，不发顾客、会员或订单数据。
+- 尺寸：请求竖版 3:4 档 1140 × 1472（生图接口没有 1080 × 1440 这一档），按图片框宽高比裁切、缩放到 1080 宽，成品仍是 1080 × 1440；宽度不足 1059 px 需要放大时不用，继续用原稿底图。
+- 标识：服务端拿到图后立即写入隐式标识（PNG iTXt `AIGC` + XMP；JPEG APP1 XMP），ContentProducer =「SAIG <模型名>（陶仙居门店图文工具调用）」，ProduceID = `TXJ20-post<n>-gen-<生成时间>-<4 位随机>`，ReservedCode1 记请求与实得尺寸；读回核对后再用服务端密钥签名。店主点「用这张图」时服务端再核对签名、隐式标识、格式与尺寸才保存。成品画面上的显式「AI 生成」角标不变。
+- 登记：素材来源表逐张列出生成编号、模型名、尺寸、生成时间、提示词、在用还是历史版本；每件图文最多保留最近 3 张，「重置本题」全部清除。
+- 海报和菜单不做现场生图：SAIG 一张竖版图约 1140 × 1472 px，铺满 A2（含出血 426 × 600 mm）只有约 68 dpi，低于 150 dpi，所以印刷品继续用预置图。
+
 ## 四、其他素材
 
 | 素材 | 来源 | 文件 | 用在 |
@@ -96,9 +108,9 @@
 | 字段 | 写入值 |
 |---|---|
 | Label | `1`（含 AI 生成内容） |
-| ContentProducer | 陶仙居门店图文工具（图像：ImageGen 生成；排版：本工具） |
+| ContentProducer | 用预置图的成品：陶仙居门店图文工具（图像：ImageGen 生成；排版：本工具）。换上现场生成配图的图文：陶仙居门店图文工具（图像：SAIG <模型名> 现场生成；排版：本工具）。现场生成的配图原图：SAIG <模型名>（陶仙居门店图文工具调用） |
 | ProduceID | `TXJ20-<成品>-v<版本>-<导出时间>-<4 位随机>`，每次导出唯一，写进导出记录与 PDF 版边信息行 |
-| ReservedCode1 | `piece=<成品>;v=<版本>` |
+| ReservedCode1 | `piece=<成品>;v=<版本>`；用了现场生成配图时追加 `;image=<配图 ProduceID>` |
 | ContentPropagator / PropagateID / ReservedCode2 | 留空（由发布平台填写） |
 
 读回方法：工作台「标识与来源」页把文件拖进读取框；或运行 `node scripts/20-export.mjs`，脚本在 Node 里重新解析每个导出文件。读取框只读，不提供删除或修改标识的功能。

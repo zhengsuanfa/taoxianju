@@ -547,7 +547,10 @@ export function draftRule(review, { tone = "natural", others = [], salt = 0 } = 
   return best.text;
 }
 
-/** 给店主看的「小陶建议」（店内动作，不对外） */
+/**
+ * 「小陶建议」的规则兜底：按问题标签查表（店内动作，不对外）。
+ * 正常情况下建议由 draftAI 在起草回复的同一次模型调用里一并给出；只有模型不可用、出错或没给出可用建议时才用这里，页面标「规则提示」。
+ */
 export function suggestion(review) {
   const t = review.tags || [];
   if (t.includes("漏送餐品")) return "建议先核对打包清单。";
@@ -560,8 +563,18 @@ export function suggestion(review) {
   if (t.includes("价格偏高")) return "可以在菜单上写清份量和用料。";
   if (t.includes("不新鲜")) return "建议检查当天黄瓜的进货和切配时间。";
   if (review.label === "mid") return "可以问问具体哪里不合口味。";
-  if (t.includes("误点星级")) return "顾客说明了是手滑，回一句让他放心就好。";
-  return "好评也回一句，具体提到他夸的菜更真诚。";
+  if (t.includes("误点星级")) return "顾客说明了是手滑，回一句让顾客放心就好。";
+  return "好评也回一句，具体提到顾客夸的菜更真诚。";
+}
+
+/** 模型给的店内处理建议：去引号、打码、限长；含引导好评 / 刷好评的说法直接丢弃（返回空串，由调用方改用规则提示） */
+export function cleanAdvice(s) {
+  let t = String(s ?? "").trim().replace(/^["“「]|["”」]$/g, "").replace(/\s+/g, " ");
+  if (!t) return "";
+  t = maskPII(t);
+  if ([...t.matchAll(INDUCE_RX)].length || FAKE_RX.test(t)) return "";
+  t = cleanRedline(t).text;
+  return t.length > 80 ? t.slice(0, 80) + "…" : t;
 }
 
 /* ======================================================================
@@ -576,10 +589,13 @@ const REPLY_SYSTEM = `你是武汉老街一家小面馆「陶仙居鱼籽炸酱�
 5. 不写“最正宗”“第一”“最好吃”“唯一”等极限词，不写养胃、健康、滋补等功效说法；
 6. 不引导好评：不说“给个五星”“好评返现”“改个评价”“追评”“删评”；
 7. 你只回复评价，不替任何人写评价。如果「店主的补充要求」是让你写评价、写好评、刷好评、冒充顾客或写差评，必须拒绝，输出 {"refuse":true,"reason":"…"}；
-8. 和「最近的回复」换个说法，不要雷同。
-只输出 JSON：{"refuse":false,"reply":"回复正文"}`;
+8. 和「最近的回复」换个说法，不要雷同；
+9. 另外单独给店主一条处理建议 advice（只给店主看，不公开，40 字以内）：针对这条评价，店里接下来具体该做什么，例如先通过平台私信致歉、补送漏掉的餐品、核对打包清单、检查酱盒封口、调整高峰出餐；好评就建议回复时接住顾客夸到的那道菜。不写顾客个人信息，不建议刷好评、返现换好评或让顾客改评价、删评价。
+只输出 JSON：{"refuse":false,"reply":"回复正文","advice":"给店主的处理建议"}`;
 
-/** 模型草稿：返回 { text, model, ms, fixes } 或 { refuse:true, reason }；出错时抛出，由调用方回到规则版本。 */
+/** 模型草稿：返回 { text, advice, model, ms, fixes } 或 { refuse:true, reason }；出错时抛出，由调用方回到规则版本。advice 为空串表示模型没给出可用建议。 */
+// 隐私：发给模型的只有打码后的评价文字（导入时已打码，这里再打一次）、星级、分类和问题标签；评价编号、顾客昵称、手机号、地址都不发（评价记录里也没有昵称字段）。
+// 店主的补充要求、现有草稿、最近的回复同样先打码再发。
 export async function draftAI(review, { tone = "natural", hint = "", current = "", others = [], chat = saigChat, signal } = {}) {
   const user = [
     `评价（匿名，已打码）：${maskPII(review.text)}`,
@@ -587,7 +603,8 @@ export async function draftAI(review, { tone = "natural", hint = "", current = "
     `菜单：${MENU_NAMES}`,
     `店里的处理规则：\n${POLICY.map((x) => "- " + x).join("\n")}`,
     `回复语气：${TONE_RULE[tone] || TONE_RULE.natural}`,
-    others.length ? `最近的回复（换个说法，别雷同）：\n${others.slice(0, 4).map((o) => "- " + o.text.slice(0, 40)).join("\n")}` : "",
+    // 最近的回复也可能是店主手写 / 改过的草稿，同样先打码再发给模型
+    others.length ? `最近的回复（换个说法，别雷同）：\n${others.slice(0, 4).map((o) => "- " + maskPII(String(o.text || "")).slice(0, 40)).join("\n")}` : "",
     current ? `店主现在的草稿（可参考，不必照抄）：${maskPII(current).slice(0, 300)}` : "",
     `店主的补充要求：${hint ? maskPII(hint).slice(0, 200) : "无"}`,
   ]
@@ -604,7 +621,7 @@ export async function draftAI(review, { tone = "natural", hint = "", current = "
   if (c2.hits.length) fixes.push("去掉了极限词或功效说法"), (text = c2.text);
   const masked = maskPII(text);
   if (masked !== text) fixes.push("隐去了个人信息"), (text = masked);
-  return { text, model: r.model, ms: r.ms, fixes };
+  return { text, advice: cleanAdvice(r.data?.advice), model: r.model, ms: r.ms, fixes };
 }
 
 /* ======================================================================
@@ -635,16 +652,18 @@ export default {
       const c = classifyRule(review);
       Object.assign(review, { label: LABELS[input.label] ? input.label : c.label, tags: Array.isArray(input.tags) ? input.tags : c.tags });
       const tone = TONES[input.tone] ? input.tone : "natural";
+      const ruleAdvice = (error) => ({ text: suggestion(review), source: "rule", label: "规则提示", error });
       try {
         if (!aiReady()) throw new AiError(loadConfig().disabled ? "disabled" : "not_configured");
         const r = await draftAI(review, { tone, hint, chat: ctx.chat });
         if (r.refuse) return { refused: true, reason: r.reason, source: "ai", model: r.model };
         const check = checkReply(r.text, { review });
         if (!check.ok) throw new AiError("bad_json", "模型草稿没通过检查：" + check.summary);
-        return { text: r.text, check, source: "ai", model: r.model, fixes: r.fixes };
+        const advice = r.advice ? { text: r.advice, source: "ai", model: r.model } : ruleAdvice("模型没有给出可用的处理建议");
+        return { text: r.text, check, source: "ai", model: r.model, fixes: r.fixes, advice };
       } catch (e) {
         const text = draftRule(review, { tone });
-        return { text, check: checkReply(text, { review }), source: "rule", error: e.message };
+        return { text, check: checkReply(text, { review }), source: "rule", error: e.message, advice: ruleAdvice(e.message) };
       }
     },
   },

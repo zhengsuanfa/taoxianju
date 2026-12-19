@@ -4,7 +4,7 @@ import { api } from "../lib/api.js";
 import { buildDoc } from "./scene.js";
 import { toSVG, embedImages, rasterize, canvasBlob } from "./svg.js";
 import { buildPrintPdf } from "./pdf.js";
-import { aigcFields, produceId, pngWithMeta, rdf, inspectFile, sha256, DESCRIPTION, PRODUCER } from "./meta.js";
+import { aigcFields, produceId, pngWithMeta, rdf, inspectFile, sha256, descriptionFor, producerFor } from "./meta.js";
 import { fontBytes, FONT_FILES, loadFonts } from "./fonts.js";
 import { renderCtx } from "./data.js";
 import { AI_LINE } from "./rules.js";
@@ -65,6 +65,15 @@ async function log(piece, kind, file, bytes, version, id, verified) {
 }
 
 const docOf = (row) => buildDoc(row, renderCtx());
+/** 成品里用到的现场生成配图（SAIG 生图）记录；用的是预置图时为 null */
+export const genOf = (doc) => doc.elements.find((e) => e.type === "image" && e.source === "saig")?.gen || null;
+
+/** 一张图的来源说明（预置图用中性说法；现场生成的写明 SAIG 与接口返回的模型名） */
+export function imageSourceText(e) {
+  if (e.source === "saig" && e.gen)
+    return `SAIG ${e.gen.model} 现场生成（生成编号 ${e.gen.id || "未保存"}；请求 ${e.gen.size || "竖版"}，实得 ${e.gen.w}×${e.gen.h} px，按图片框裁切、缩放到 1080 宽，成品 1080×1440）`;
+  return `${e.source}（预置图，设计阶段 ImageGen 生成）`;
+}
 
 /** 印刷稿 PDF；marks = 带裁切标记版 */
 export async function exportPdf(row, { dpi, marks = false, onStep } = {}) {
@@ -84,7 +93,9 @@ export async function exportSvg(row) {
   await loadFonts();
   const doc = docOf(row);
   const id = produceId(row.piece, row.version);
-  const fields = aigcFields({ piece: row.piece, version: row.version, id });
+  const gen = genOf(doc);
+  const fields = aigcFields({ piece: row.piece, version: row.version, id, gen });
+  const description = descriptionFor(gen);
   const images = await embedImages(doc);
   const title = `陶仙居 ${row.meta?.name || row.piece} · 源文件`;
   const svg = toSVG(doc, {
@@ -93,8 +104,8 @@ export async function exportSvg(row) {
     source: true,
     guides: doc.unit === "mm" ? { bleed: true, trim: true, safe: true } : { safe: true },
     title,
-    desc: `${doc.spec}；${doc.unit === "mm" ? `成品 ${doc.trim.w}×${doc.trim.h} mm，出血 ${doc.bleed} mm，安全区 ${doc.safe} mm；坐标单位 mm，原点在成品左上角` : `${doc.trim.w}×${doc.trim.h} px`}。图层：背景 / AI 图像 / 装饰 / 文字 / AI 标识 / 参考线（隐藏）。字体：Ma Shan Zheng、Noto Sans SC（SIL OFL，见 fonts/）。${DESCRIPTION}`,
-    metadata: rdf({ fields, title, description: DESCRIPTION }),
+    desc: `${doc.spec}；${doc.unit === "mm" ? `成品 ${doc.trim.w}×${doc.trim.h} mm，出血 ${doc.bleed} mm，安全区 ${doc.safe} mm；坐标单位 mm，原点在成品左上角` : `${doc.trim.w}×${doc.trim.h} px`}。图层：背景 / AI 图像 / 装饰 / 文字 / AI 标识 / 参考线（隐藏）。字体：Ma Shan Zheng、Noto Sans SC（SIL OFL，见 fonts/）。${description}`,
+    metadata: rdf({ fields, title, description }),
   });
   const bytes = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n` + svg);
   const name = `${FILE_BASE[row.piece]}-源文件.svg`;
@@ -117,7 +128,7 @@ export async function exportJson(row) {
     copy: row.copy,
     options: row.options,
     exportedAt: new Date().toISOString(),
-    aigc: aigcFields({ piece: row.piece, version: row.version, id }),
+    aigc: aigcFields({ piece: row.piece, version: row.version, id, gen: genOf(doc) }),
     explicitMark: explicitNote(doc),
     note: "坐标单位见 unit；印刷品原点在成品左上角，出血向外延伸 bleed；image.crop 是原图像素裁切框。",
   };
@@ -148,7 +159,8 @@ export async function exportPng(row, { maxPx = 2000 } = {}) {
   const canvas = await rasterize(svg, w, h);
   const raw = new Uint8Array(await (await canvasBlob(canvas, "image/png")).arrayBuffer());
   const title = `陶仙居 ${row.meta?.name || row.piece}`;
-  const bytes = pngWithMeta(raw, { fields: aigcFields({ piece: row.piece, version: row.version, id }), title, explicit: explicitNote(doc) });
+  const gen = genOf(doc);
+  const bytes = pngWithMeta(raw, { fields: aigcFields({ piece: row.piece, version: row.version, id, gen }), title, explicit: explicitNote(doc), description: descriptionFor(gen) });
   const name = doc.unit === "px" ? `${FILE_BASE[row.piece]}.png` : `${FILE_BASE[row.piece]}-预览.png`;
   const v = await verify(bytes, name, id);
   log(row.piece, "png", name, bytes, row.version, id, v.ok);
@@ -180,19 +192,25 @@ function sourcesTxt(rows, sources, exported) {
   for (const r of rows) {
     const doc = docOf(r);
     const ex = exported?.[r.piece];
-    const srcs = [...new Set(doc.elements.filter((e) => e.type === "image").map((e) => e.source))];
+    const srcs = [...new Set(doc.elements.filter((e) => e.type === "image").map(imageSourceText))];
+    const gen = genOf(doc);
     L.push(
       `■ ${r.meta?.name || r.piece}（${doc.unit === "px" ? `${doc.trim.w}×${doc.trim.h} px` : `${doc.trim.w}×${doc.trim.h} mm + 出血 ${doc.bleed} mm`}）`,
       `  显式标识：${explicitNote(doc)}`,
-      `  隐式标识：${ex ? `${ex.kind} 元数据 AIGC Label=1，ContentProducer=${PRODUCER}，ProduceID=${ex.produceId}，读回核对${ex.ok ? "通过" : "未通过"}` : "导出时写入 AIGC 元数据"}`,
-      `  图像来源：${srcs.map((s) => `${s}（AI 生成）`).join("、")}`,
+      `  隐式标识：${ex ? `${ex.kind} 元数据 AIGC Label=1，ContentProducer=${producerFor(gen)}，ProduceID=${ex.produceId}，读回核对${ex.ok ? "通过" : "未通过"}` : "导出时写入 AIGC 元数据"}`,
+      `  图像来源（都是 AI 生成）：${srcs.join("、")}`,
       "",
     );
   }
   if (sources?.visuals) {
-    L.push("三、AI 原稿与提示词", `生成工具：${sources.gen?.tool}；日期：${sources.gen?.date}（${sources.gen?.dateNote}）`, `完整提示词：${sources.gen?.promptFile}`, sources.gen?.shared || "", "");
+    if (sources.photos?.length) {
+      L.push("三、现场生成的配图（SAIG，只发文字提示词，不发照片和顾客数据）");
+      for (const p of sources.photos) L.push(`■ ${p.id}（${p.piece}${p.inUse ? "，在用" : ""}）：SAIG ${p.model}，请求 ${p.size}，实得 ${p.w}×${p.h} px，${new Date(p.at).toLocaleString("zh-CN")}`, `  提示词：${p.prompt}`);
+      L.push("");
+    }
+    L.push(`${sources.photos?.length ? "四" : "三"}、预置图（设计阶段生成）与提示词`, `生成工具：${sources.gen?.tool}；日期：${sources.gen?.date}（${sources.gen?.dateNote}）`, `完整提示词：${sources.gen?.promptFile}`, sources.gen?.shared || "", "");
     for (const v of sources.visuals) L.push(`■ ${v.id} ${v.name}（${v.px}，${v.file}）`, `  参考图：${v.ref}`, `  用途：${v.crop}`, `  提示词摘录：${v.prompt}`, "");
-    L.push("四、其他素材");
+    L.push(`${sources.photos?.length ? "五" : "四"}、其他素材`);
     for (const o of sources.others || []) L.push(`■ ${o.name}：${o.origin}；${o.file}；用于 ${o.usedIn}`);
   }
   return L.join("\n");

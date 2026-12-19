@@ -38,7 +38,7 @@ export function useCouponFlow({ member, reorder, query = {} }) {
       onMenu={() => {
         setSheet(null);
         toast(`生日券满 ${sheet.coupon.min} 元可用，还差 ${yuan(sheet.coupon.min - sheet.total)}`, "warn");
-        go("m/menu", { t: table || "06" });
+        go("m/menu", table ? { t: table } : {});
       }}
     />
   );

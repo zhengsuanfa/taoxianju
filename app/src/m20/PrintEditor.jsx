@@ -1,10 +1,14 @@
 // 印刷品编辑器：左边是带出血线 / 裁切线 / 安全区的大预览（点文字可跳到对应输入框），
-// 右边是印前检查、文字图层、价格（同步自当前菜单）、版面选项、版本记录，底部是导出。
+// 右边是印前检查、文字图层（可让「小陶写文案」按版面字段改写，作为草稿放进编辑器，店主确认后才保存）、
+// 价格（同步自当前菜单）、版面选项、版本记录，底部是导出。种子文字是「原稿 · 预置文案」。
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Save, Undo2, FileDown, Scissors, FileCode2, Braces, Image as ImageIcon, Package, RefreshCw, ExternalLink, History, ShieldCheck, Maximize2 } from "lucide-react";
+import { ArrowLeft, Save, Undo2, FileDown, Scissors, FileCode2, Braces, Image as ImageIcon, Package, RefreshCw, ExternalLink, History, ShieldCheck, Maximize2, Sparkles } from "lucide-react";
 import { go } from "../lib/router.js";
 import { Btn, Chip, Dialog, Empty, Loading, toast, cx } from "../ui/kit.jsx";
 import { OwnerShell } from "../ui/owner.jsx";
+import { AiBadge, Thinking } from "../ui/ai-ui.jsx";
+import { runTask } from "../ai.js";
+import { textIssues } from "./rules.js";
 import { usePiece, usePreflight, issueText } from "./edit.js";
 import { Preview, FontGate, ReadyChip, CheckList, fmtTime, fmtBytes } from "./parts.jsx";
 import { LABELS, PRICE_LABEL, yuan, SPECS, viewIndex } from "./scene.js";
@@ -88,7 +92,44 @@ function Editor({ E }) {
   const [job, setJob] = useState(null); // { label, step }
   const [last, setLast] = useState(null);
   const [ask, setAsk] = useState(null);
+  const [ai, setAi] = useState(null); // 「小陶写文案」的结果：{ loading } | { source: "ai", texts, items, model, ms, prev, saved } | { source: "original", reason }
   const pf = usePreflight(doc, cur, E.menu, dpi);
+  const aiPending = ai?.source === "ai" && !ai.saved && E.dirty;
+
+  /** 小陶写文案：结果作为新版本的草稿放进编辑器（未保存）；不合规、模型未连接时不改任何文字 */
+  async function writeCopy(hint) {
+    if (textIssues(hint).length) return toast("补充要求里有违规用词或个人信息，换个说法", "bad");
+    const prev = E.draft;
+    setAi({ loading: true });
+    try {
+      const r = await runTask(
+        "studio.print",
+        { piece: cur.piece, shop: E.s.shopId, texts: cur.texts, items: cur.items?.map(({ id, name, desc }) => ({ id, name, desc })), hint },
+        { timeoutMs: 120000 },
+      );
+      if (r.source !== "ai") return setAi({ source: "original", reason: r.reason, problems: r.problems || [], model: r.model });
+      E.setDraft((d) => ({
+        ...d,
+        texts: { ...d.texts, ...r.texts },
+        items: d.items && r.items ? d.items.map((it) => ({ ...it, desc: r.items.find((x) => x.id === it.id)?.desc ?? it.desc })) : d.items,
+      }));
+      setAi({ ...r, prev });
+      setTab("text");
+    } catch (e) {
+      setAi({ source: "original", reason: `模型未连接，保留原稿（${e.friendly || e.message}）`, problems: [] });
+    }
+  }
+  /** 店主确认：保存为新版本，然后看印前检查 */
+  async function saveAi() {
+    const r = await E.save(`小陶写文案（SAIG ${ai.model}），店主确认`);
+    if (!r) return;
+    setAi((a) => ({ ...a, saved: r.version }));
+    setTab("check");
+  }
+  function undoAi() {
+    if (ai?.prev) E.setDraft(ai.prev);
+    setAi(null);
+  }
   const guides = { bleed: g.bleed, trim: g.trim, safe: g.safe, marks: g.issues ? pf?.marks : [] };
 
   // 点预览里的文字 → 跳到对应输入框
@@ -177,7 +218,7 @@ function Editor({ E }) {
               <Undo2 size={15} /> 撤销
             </Btn>
           )}
-          <Btn size="sm" onClick={() => E.save()} disabled={!E.dirty || E.saving || E.blocked} title="保存（⌘S / Ctrl+S）">
+          <Btn size="sm" onClick={() => (aiPending ? saveAi() : E.save())} disabled={!E.dirty || E.saving || E.blocked} title="保存（⌘S / Ctrl+S）">
             <Save size={15} /> {E.saving ? "保存中…" : "保存"}
           </Btn>
         </header>
@@ -202,7 +243,7 @@ function Editor({ E }) {
         </div>
         <div className="s20-side__b">
           {tab === "check" && <CheckTab pf={pf} E={E} />}
-          {tab === "text" && <TextTab E={E} focusKey={focusKey} />}
+          {tab === "text" && <TextTab E={E} focusKey={focusKey} ai={ai} aiPending={aiPending} onWrite={writeCopy} onSaveAi={saveAi} onUndoAi={undoAi} />}
           {tab === "price" && <PriceTab E={E} pf={pf} />}
           {tab === "layout" && <LayoutTab E={E} doc={doc} pf={pf} />}
           {tab === "history" && <HistoryTab E={E} />}
@@ -330,15 +371,102 @@ export function Field({ id, label, value, onChange, issues, max = 60, multiline,
   );
 }
 
-function TextTab({ E, focusKey }) {
+/** 现在这版文字是从哪来的：种子 = 原稿（预置文案），中性标注；之后的版本写版本说明 */
+function TextSource({ row, dirty }) {
+  const original = row.version === 1 && !(row.history || []).length;
+  return (
+    <p className="s20-src-line s20-small">
+      {original ? (
+        <>
+          <Chip tone="soft">原稿</Chip> 现在是预置文案（设计阶段写好的初始稿）
+        </>
+      ) : (
+        <>
+          <Chip tone="soft">第 {row.version} 版</Chip> {row.note || "店主修改"} · {row.updatedBy || ""}
+        </>
+      )}
+      {dirty ? " · 有未保存修改" : ""}
+    </p>
+  );
+}
+
+/** 小陶写文案：模型按版面字段写；结果放进编辑器当草稿，店主确认后保存为新版本，保存后照常走印前检查 */
+function WriteCopy({ E, ai, aiPending, onWrite, onSaveAi, onUndoAi }) {
+  const [hint, setHint] = useState("");
+  const kind = E.cur.piece === "menu" ? "菜单" : "海报";
+  return (
+    <div className="s20-ai">
+      <div className="s20-ai__h">
+        <b>
+          <Sparkles size={15} /> 小陶写文案
+        </b>
+        <span className="muted s20-small">
+          SAIG 按这张{kind}的版面字段写标题、副标题、卖点{E.cur.piece === "menu" ? "和菜品说明" : ""}，字数按版面上限；自动查极限词、个人信息和价格，不合规重写 1 次，仍不合规就拒绝。店招、菜名、价格、营业信息不改。
+        </span>
+      </div>
+      <div className="s20-row">
+        <input className="s20-ai__hint" value={hint} onChange={(e) => setHint(e.target.value.slice(0, 80))} placeholder="补充要求（可不填），如：口气更轻松" aria-label="写文案的补充要求" />
+        <Btn size="sm" onClick={() => onWrite(hint)} disabled={ai?.loading || E.saving}>
+          {ai?.loading ? "写作中…" : "小陶写文案"}
+        </Btn>
+      </div>
+      {ai?.loading && <Thinking label="SAIG 正在写这张印刷品的文字…" lines={3} compact />}
+      {ai?.source === "ai" && (
+        <div className="s20-ai__r s20-aiw">
+          <div className="s20-ai__src">
+            <AiBadge source="ai" model={ai.model} ms={ai.ms} />
+            {ai.attempts > 1 && <span className="muted s20-small">第一次没通过检查（{ai.fixed.slice(0, 2).join("；")}），已重写一次</span>}
+          </div>
+          <p className="s20-small">
+            {ai.saved
+              ? `已由店主确认，保存为第 ${ai.saved} 版；交印前请看印前检查。`
+              : aiPending
+                ? `已作为新版本的草稿放进编辑器（还没保存）：改了 ${ai.changed.length} 处${ai.items ? "，另有菜品说明" : ""}。看一下左边预览，确认后再保存。`
+                : "这次改写已撤回，文字保持原样。"}
+          </p>
+          {!ai.saved && aiPending && (
+            <div className="s20-row">
+              <Btn size="sm" onClick={onSaveAi} disabled={E.saving || E.blocked}>
+                <Save size={15} /> {E.saving ? "保存中…" : "确认，保存为新版本"}
+              </Btn>
+              <Btn size="sm" variant="ghost" onClick={onUndoAi} disabled={E.saving}>
+                <Undo2 size={15} /> 撤回这次改写
+              </Btn>
+            </div>
+          )}
+        </div>
+      )}
+      {ai?.source === "original" && (
+        <div className="s20-ai__r" role="status">
+          <div className="s20-ai__src">
+            <AiBadge source="rule" label="原稿" error={{ friendly: ai.reason }} />
+          </div>
+          {ai.problems?.length > 0 && (
+            <ul className="s20-small s20-probs">
+              {ai.problems.slice(0, 5).map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TextTab({ E, focusKey, ai, aiPending, onWrite, onSaveAi, onUndoAi }) {
   const { cur } = E;
   const keys = Object.keys(cur.texts || {}).filter((k) => k !== "qrLabel" || cur.options?.qr);
   const fk = focusKey?.split("#")[0];
+  // 小陶写的、还没保存的字段，在输入框下面注明
+  const fromAi = (k, v) => (aiPending && ai.texts?.[k] !== undefined && ai.texts[k] === v ? "小陶写的（未保存）" : undefined);
   return (
     <div className="s20-fields">
+      <TextSource row={E.row} dirty={E.dirty} />
+      <WriteCopy E={E} ai={ai} aiPending={aiPending} onWrite={onWrite} onSaveAi={onSaveAi} onUndoAi={onUndoAi} />
       <p className="s20-tip">改文字后实时排版、实时查红线词（「最正宗」「第一」等极限词和功效说法不能用）。价格在「价格」页同步。</p>
       {keys.map((k) => (
-        <Field key={k} id={k} label={LABELS[k] || k} value={cur.texts[k]} onChange={(v) => E.set("texts", k, v)} issues={E.issues["texts." + k]} multiline={/\n/.test(cur.texts[k])} focus={fk === "texts." + k ? focusKey : null} />
+        <Field key={k} id={k} label={LABELS[k] || k} value={cur.texts[k]} onChange={(v) => E.set("texts", k, v)} issues={E.issues["texts." + k]} multiline={/\n/.test(cur.texts[k])} focus={fk === "texts." + k ? focusKey : null} hint={fromAi(k, cur.texts[k])} />
       ))}
       {cur.items && (
         <>
@@ -352,6 +480,7 @@ function TextTab({ E, focusKey }) {
               max={24}
               onChange={(v) => E.setDraft((d) => ({ ...d, items: d.items.map((x, j) => (j === i ? { ...x, desc: v } : x)) }))}
               issues={E.issues[`items.${it.id}.desc`]}
+              hint={aiPending && ai.items?.find((x) => x.id === it.id)?.desc === it.desc ? "小陶写的（未保存）" : undefined}
             />
           ))}
         </>
@@ -463,6 +592,15 @@ function LayoutTab({ E, doc, pf }) {
           </p>
         </fieldset>
       )}
+      <fieldset className="s20-fs">
+        <legend>底图来源</legend>
+        <p className="s20-small">
+          <Chip tone="soft">原稿</Chip> 预置图（设计阶段生成）：{[...new Set(doc.elements.filter((e) => e.type === "image").map((e) => e.source))].join("、")}。画面上保留「AI 生成」标识，导出时写入隐式标识。
+        </p>
+        <p className="s20-small muted">
+          印刷品不做现场生图：SAIG 一张竖版图约 1140 × 1472 px，铺满 {doc.spec}（含出血 {doc.trim.w + 2 * doc.bleed} mm 宽）只有约 {Math.round(1140 / ((doc.trim.w + 2 * doc.bleed) / 25.4))} dpi，低于印刷要求的 {doc.minDpi} dpi，所以继续用原稿底图。现场生图只用在 1080 × 1440 的小红书图文。
+        </p>
+      </fieldset>
       <fieldset className="s20-fs">
         <legend>规格</legend>
         <ul className="s20-spec">

@@ -440,17 +440,118 @@ test("店主群发：只发给已同意的会员，未同意的拦截且不进�
   assert.ok(audit.summary.subscribed >= 1);
 });
 
-test("模型起草提醒：模型不可用时用规则版本；输出过红线与虚构优惠校验", async () => {
+test("模型起草提醒：模型不可用时退回模板并写明原因；输出过红线、虚构优惠与价格校验", async () => {
   const t = tasks["member.remind"];
-  const ctx = { chat: async () => Promise.reject(Object.assign(new Error("模型已被关闭"), { code: "disabled" })) };
-  const r = await t.run({ audience: "lapsed" }, ctx);
-  assert.equal(r.source, "rule");
-  assert.match(r.text, /陶仙居/);
+  const { templateText, storeFacts } = await import("../server/tasks/t21.mjs");
+  const { chat } = await import("../server/saig.mjs");
+  // SAIG_DISABLED=1：真实的 chat() 直接报错 → 模板（source: "template"），原因写明「模型已被关闭」
+  const r = await t.run({ audience: "lapsed" }, { chat: (o) => chat(o) });
+  assert.equal(r.source, "template");
+  assert.equal(r.text, templateText("lapsed", storeFacts("txj")));
+  assert.equal(r.error.code, "disabled");
+  assert.match(r.error.friendly, /模型已被关闭/);
+  assert.doesNotMatch(r.error.friendly, /规则版本/);
+  assert.match(r.text, /陶仙居街坊/);
+  assert.match(r.text, /鱼籽炸酱面/, "模板里的招牌菜来自菜单数据");
   const ai = await t.run({}, { chat: async () => ({ data: { text: "街坊们，这个月来吃碗最正宗的鱼籽面，开胃！" }, model: "m", ms: 5 }) });
   assert.equal(ai.source, "ai");
+  assert.equal(ai.model, "m", "模型名取接口返回值");
   assert.doesNotMatch(ai.text, /最正宗|开胃/);
   const fake = await t.run({}, { chat: async () => ({ data: { text: "本周全场 8 折，买一送一，快来！" }, model: "m", ms: 5 }) });
-  assert.equal(fake.source, "rule", "编造优惠 → 规则版本");
+  assert.equal(fake.source, "template", "编造优惠 → 模板");
+  assert.match(fake.error.friendly, /店里没有的优惠/);
+  const price = await t.run({}, { chat: async () => ({ data: { text: "陶仙居街坊：鱼籽炸酱面今天只要 15 元，有空来坐坐。" }, model: "m", ms: 5 }) });
+  assert.equal(price.source, "template", "菜单上没有的价格 → 模板");
   const okText = await t.run({}, { chat: async () => ({ data: { text: "街坊，好久不见，生日月到店满 18 减 5，积分每 100 分抵 1 元。" }, model: "m", ms: 5 }) });
   assert.equal(okText.source, "ai");
+  const dish = await t.run({}, { chat: async () => ({ data: { text: "陶仙居街坊：鱼籽炸酱面 18 元一碗，满 18 元可用 5 元生日券。" }, model: "m", ms: 5 }) });
+  assert.equal(dish.source, "ai", "菜单价格与生日券规则可以写");
+});
+
+test("发给模型的只有门店与活动信息：不含会员编号、昵称、手机号；店主补充里的个人信息先隐去", async () => {
+  const t = tasks["member.remind"];
+  const sent = [];
+  const spy = async (o) => (sent.push(o), { data: { text: "陶仙居街坊：有空来吃碗鱼籽炸酱面吧，积分每 100 分可抵 1 元。" }, model: "spy-model", ms: 3 });
+  const r = await t.run({ audience: "lapsed", hint: "王先生 13812345678 和会员 M0618 好久没来了" }, { chat: spy });
+  assert.equal(r.source, "ai");
+  assert.equal(r.model, "spy-model");
+  assert.equal(sent.length, 1);
+  const prompt = sent[0].system + "\n" + sent[0].user;
+  // 门店与活动信息都在
+  assert.match(sent[0].user, /陶仙居鱼籽炸酱面/);
+  assert.match(sent[0].user, /10:30 – 20:30/);
+  assert.match(sent[0].user, /鱼籽炸酱面 18 元/);
+  assert.match(sent[0].user, /每 100 分可抵 1 元/);
+  assert.match(sent[0].user, /满 18 元可用一张 5 元生日券/);
+  assert.match(sent[0].user, /近 14 天没来过/);
+  assert.doesNotMatch(sent[0].user, /酸梅汤/, "售罄的菜不发");
+  // 没有任何会员个人数据
+  assert.doesNotMatch(prompt, /M\d{4}/, "不含会员编号");
+  assert.doesNotMatch(prompt, /街坊 \d{3,4}/, "不含会员昵称");
+  assert.doesNotMatch(prompt, /1[3-9]\d{9}/, "不含手机号");
+  assert.doesNotMatch(prompt, /王先生/, "不含姓名称呼");
+  for (const m of col("members").all((x) => x.shopId === "txj").slice(0, 50)) assert.ok(!prompt.includes(m.id) && !prompt.includes(m.nick));
+  assert.equal(r.context, sent[0].user, "返回发给模型的门店信息，方便核对");
+});
+
+test("提醒正文来源：默认正文记为模板，店主改过记为店主撰写，模型起草记为 ai 并带模型名", async () => {
+  const o = await owner();
+  const { templates } = await import("../server/tasks/t21.mjs");
+  const tpl = templates("txj");
+  const list = await o("GET", "campaigns");
+  assert.equal(list.options.defaultText, tpl.all);
+  assert.deepEqual(list.options.templates, tpl);
+  // 不写正文 → 模板
+  const a = await o("POST", "campaigns/remind", {});
+  assert.equal(a.campaign.textSource, "template");
+  assert.equal(a.campaign.text, tpl.all + r21.FOOTER);
+  // 页面说是店主写的，但正文就是模板原文 → 仍记模板
+  const b = await o("POST", "campaigns/remind", { audience: "lapsed", text: tpl.lapsed, textSource: "owner" });
+  assert.equal(b.campaign.textSource, "template");
+  // 页面说是模板，但文字改过 → 店主撰写
+  const c = await o("POST", "campaigns/remind", { text: tpl.all.replace("这个月", "这周末"), textSource: "template" });
+  assert.equal(c.campaign.textSource, "owner");
+  // 不带来源的自写正文 → 店主撰写
+  const d = await o("POST", "campaigns/remind", { text: "陶仙居街坊：天冷了，来吃碗热乎的面。" });
+  assert.equal(d.campaign.textSource, "owner");
+  assert.equal(d.campaign.model, null);
+  // 模型起草（店主没改）→ ai，记下接口返回的模型名
+  const e = await o("POST", "campaigns/remind", { text: "陶仙居街坊：周末有空来坐坐，积分每 100 分可抵 1 元。", textSource: "ai", model: "saig-test-model" });
+  assert.equal(e.campaign.textSource, "ai");
+  assert.equal(e.campaign.model, "saig-test-model");
+  // 预览也返回判定结果；早期记录里的 rule / 模板原文的 owner 按模板显示
+  const pv = await o("POST", "campaigns/remind", { preview: true });
+  assert.equal(pv.textSource, "template");
+  col("messages").insert({ id: uid("cp-"), kind: "campaign", shopId: "txj", ownerId: "u1", channel: "wechat", audience: "all", text: tpl.all + r21.FOOTER, textSource: "owner", counts: {}, schedule: [], at: 1, date: "2026-01-01" });
+  col("messages").insert({ id: uid("cp-"), kind: "campaign", shopId: "txj", ownerId: "u1", channel: "wechat", audience: "all", text: "旧记录", textSource: "rule", counts: {}, schedule: [], at: 2, date: "2026-01-01" });
+  const all = (await o("GET", "campaigns")).campaigns;
+  assert.ok(all.filter((x) => x.at <= 2).every((x) => x.textSource === "template"));
+  assert.deepEqual(new Set(all.map((x) => x.textSource)), new Set(["template", "owner", "ai"]));
+});
+
+test("页面标注：模型不可用时标「模板」，店主改过标「店主撰写」，模型起草标 SAIG 与模型名", async () => {
+  const { currentSource, sourceLabel, draftFrom, templateFrom } = await import("../src/m21/source.js");
+  const tpl = "陶仙居街坊：这个月有空来吃碗面吧。";
+  // SAIG_DISABLED=1 时 member.remind 的真实返回 → 模板底稿，页面标「模板」并带原因
+  const r = await tasks["member.remind"].run({}, { chat: async () => Promise.reject(Object.assign(new Error("模型已被关闭（SAIG_DISABLED=1），已改用规则版本。"), { code: "disabled" })) });
+  const base = draftFrom(r, tpl);
+  assert.equal(base.source, "template");
+  assert.equal(currentSource(base, base.text), "template");
+  assert.equal(sourceLabel("template"), "模板");
+  assert.equal(sourceLabel("rule"), "模板");
+  assert.match(base.error.friendly, /模型已被关闭/);
+  // 连不上后端 → 模板底稿
+  const off = templateFrom(tpl, { code: "unreachable", friendly: "连不上本机后端" });
+  assert.equal(currentSource(off, tpl), "template");
+  assert.equal(off.error.friendly, "连不上本机后端");
+  // 店主改过 → 店主撰写；改回原文 → 恢复原来的来源
+  assert.equal(currentSource(base, base.text + "周末见。"), "owner");
+  assert.equal(currentSource(base, " " + base.text + " "), "template");
+  assert.equal(sourceLabel("owner"), "店主撰写");
+  // 模型起草 → SAIG 与模型名（取接口返回值）
+  const ai = draftFrom({ source: "ai", text: "街坊：有空来坐坐。", model: "some-model", ms: 900 }, tpl);
+  assert.equal(currentSource(ai, "街坊：有空来坐坐。"), "ai");
+  assert.equal(ai.model, "some-model");
+  assert.equal(sourceLabel("ai", ai.model), "SAIG 起草 · some-model");
+  assert.equal(currentSource(ai, "街坊：周末来坐坐。"), "owner");
 });

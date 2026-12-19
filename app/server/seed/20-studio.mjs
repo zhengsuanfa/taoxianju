@@ -1,6 +1,7 @@
 // #20 门店图文的种子数据：3 件印刷品（海报 A、海报 B、门店菜单）+ 6 张小红书图文的文字图层、价格快照和配文。
 // 版式（坐标、颜色、图像裁切）在前端 src/m20/scene.js；这里只保存店主能改的文字与价格，每次保存记一个版本。
 // 文案依据仓库 previews/小红书图文文案.txt 整理，不写极限词与功效说法（server/guard.mjs 校验）。
+// 这些文字是「原稿 / 预置文案」：运行时可以让模型改写（任务 studio.print / studio.copy，server/tasks/t20.mjs），店主确认后另存新版本。
 
 export const PRINT_IDS = ["posterA", "posterB", "menu"];
 export const POST_IDS = ["post1", "post2", "post3", "post4", "post5", "post6"];
@@ -15,7 +16,7 @@ export const PIECES = [
   { id: "post2", kind: "post", n: 2, no: "20.07", name: "图文 02 · 一勺鱼籽", short: "一勺鱼籽", spec: "3:4", size: "1080 × 1440 px", visual: "v05" },
   { id: "post3", kind: "post", n: 3, no: "20.08", name: "图文 03 · 热乎的肉酱", short: "浇上热乎的肉酱", spec: "3:4", size: "1080 × 1440 px", visual: "v06" },
   { id: "post4", kind: "post", n: 4, no: "20.09", name: "图文 04 · 拌面", short: "从碗底翻一翻", spec: "3:4", size: "1080 × 1440 px", visual: "v07" },
-  { id: "post5", kind: "post", n: 5, no: "20.10", name: "图文 05 · 搭配", short: "20 元，配个卤蛋", spec: "3:4", size: "1080 × 1440 px", visual: "v08" },
+  { id: "post5", kind: "post", n: 5, no: "20.10", name: "图文 05 · 搭配", short: "配个卤蛋", spec: "3:4", size: "1080 × 1440 px", visual: "v08" },
   { id: "post6", kind: "post", n: 6, no: "20.11", name: "图文 06 · 打包", short: "打包，酱面分开", spec: "3:4", size: "1080 × 1440 px", visual: "v09" },
 ];
 
@@ -133,6 +134,10 @@ export function menuSnapshot(menu) {
     .map((m) => ({ id: m.id, key: m.key, name: m.name, desc: m.desc, price: m.price, cat: m.cat }));
 }
 
+/** 种子文字是设计阶段写好的初始稿（不是运行时模型生成的），界面用中性标注「原稿 · 预置文案」 */
+export const ORIGINAL_BY = "预置文案";
+export const ORIGINAL_NOTE = "原稿";
+
 /** 生成某个店铺的图文种子行（只给陶仙居生成；其他店铺没有图文数据） */
 export function studioSeed(menu, shopId = "txj", now = Date.now()) {
   const rows = [];
@@ -148,12 +153,13 @@ export function studioSeed(menu, shopId = "txj", now = Date.now()) {
       version: 1,
       history: [],
       updatedAt: now,
-      updatedBy: "示例初稿",
+      updatedBy: ORIGINAL_BY,
+      note: ORIGINAL_NOTE,
     };
     if (p.id === "menu") row.items = menuSnapshot(menu);
     if (p.kind === "post") row.copy = structuredClone(COPY[p.id]);
     rows.push(row);
   }
-  rows.push({ id: `${shopId}:bundle`, shopId, piece: "bundle", kind: "copy", copy: structuredClone(COPY.bundle), version: 1, history: [], updatedAt: now, updatedBy: "示例初稿" });
+  rows.push({ id: `${shopId}:bundle`, shopId, piece: "bundle", kind: "copy", copy: structuredClone(COPY.bundle), version: 1, history: [], updatedAt: now, updatedBy: ORIGINAL_BY, note: ORIGINAL_NOTE });
   return rows;
 }

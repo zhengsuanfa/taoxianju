@@ -1,8 +1,11 @@
 // #18 店主语音记账和备料建议 · 端到端自检（真实浏览器：店主手机 + 店主电脑同时在线）。
 //   BASE=http://127.0.0.1:5181/ node scripts/check-18.mjs
 // 浏览器语音识别在自动化里用一个“替身”按真实事件格式逐字吐出识别结果（interim → final），其余全部走真实页面和接口。
-// 检查：语音录入 → 拆分核对 → 入账、电脑端不刷新即时更新、日报 / 周报 / 备料与设计算例一致、10 句测试、
-//       CSV 导出、红线（另一位店主看不到也改不了）、手机按钮 ≥ 44px、1280×800 不溢出。结束时恢复演示数据。
+// 检查：语音录入 → SAIG 拆账 + 规则校验 → 单笔重录（同样走模型）→ 入账、电脑端不刷新即时更新、日报 / 周报与设计算例一致、
+//       备料（默认 Open-Meteo 实时天气：期望值按接口返回的天气和系数现算；再切到店主设定「小雨」核对设计算例 81 碗）、
+//       备料理由（加载中只有占位、出错标「规则理由」）、10 句测试、CSV 导出、红线（另一位店主看不到也改不了）、
+//       手机按钮 ≥ 44px、1280×800 不溢出。结束时恢复演示数据。
+//   服务端配了 SAIG 时，拆账必须是模型结果（source: "ai"，页面有 SAIG 徽标）；没配时必须标「规则识别」并写原因。
 //   AI=1 时额外逐句跑模型版 10 句测试（约 10 次模型调用）。
 import { chromium } from "playwright";
 
@@ -41,6 +44,8 @@ try {
   ok("演示店主登录", login.ok());
   const reset = await desk.request.post(BASE + "api/app/demo/reset", { data: { scope: "18" } });
   ok("恢复 #18 演示数据（30 天模拟流水）", reset.ok(), `HTTP ${reset.status()}`);
+  const aiOn = Boolean((await (await desk.request.get(BASE + "api/ai/status")).json()).configured);
+  console.log(`· 服务端模型：${aiOn ? "SAIG 已配置，拆账和重录必须是模型结果" : "未配置，拆账必须标「规则识别」并写原因"}`);
 
   /* 1. 电脑端先打开日报，看手机记账后是否不刷新就更新 */
   const pc = await desk.newPage();
@@ -68,13 +73,29 @@ try {
   await phone.waitForFunction((s) => document.querySelector(".l18-rec__text")?.textContent.includes(s), SAY, { timeout: 10000 });
   ok("实时转写显示原话", true, SAY);
   await phone.click("button:has-text('完成录音')");
-  await phone.waitForSelector(".l18-card");
+  await phone.waitForSelector(".l18-card", { timeout: 70000 });
   const cards = await phone.locator(".l18-card").allInnerTexts();
   ok("拆分核对：识别到 2 笔（猪肉 ¥300、面粉 ¥180）", cards.length === 2 && cards[0].includes("猪肉") && cards[0].includes("¥300") && cards[1].includes("面粉") && cards[1].includes("¥180"), cards.map((c) => c.replace(/\s+/g, " ")).join(" | "));
   ok("本次支出 ¥480", (await text(phone, ".l18-total")).includes("¥480"));
-  await phone.waitForFunction(() => !document.querySelector(".l18-badge .ai-badge.pending"), null, { timeout: 40000 }).catch(() => {});
   const badge = await text(phone, ".l18-badge");
-  ok("来源标识：规则识别 + SAIG 交叉核对（或写明模型未参与的原因）", /规则识别/.test(badge) && (/SAIG/.test(badge) || /模型未参与/.test(badge)), badge);
+  if (aiOn)
+    ok("来源标识：SAIG 拆账（模型名）+ 规则校验一致", (await phone.locator(".l18-badge .ai-badge.ai").count()) === 1 && /SAIG 拆账 · \S+/.test(badge) && /规则校验一致/.test(badge) && !/规则识别/.test(badge), badge);
+  else ok("来源标识：规则识别，并写明模型未参与的原因", /规则识别/.test(badge) && /模型未参与：\S+/.test(badge), badge);
+  // 接口：整句拆账 source 如实返回（模型为主、规则校验）
+  const pj = await (await phoneCtx.request.post(BASE + "api/app/ledger/parse", { data: { text: SAY, mode: "both" }, timeout: 70000 })).json();
+  if (aiOn)
+    ok("拆账接口：source = ai、带模型名，两笔都和规则校验一致", pj.source === "ai" && Boolean(pj.model) && pj.check === "rule" && pj.agree === true && pj.entries.map((e) => `${e.item}${e.amount}:${e.check}`).join(",") === "猪肉300:agree,面粉180:agree", `${pj.source} · ${pj.model} · ${pj.entries.map((e) => `${e.item} ¥${e.amount} ${e.check}`).join(" / ")}`);
+  else ok("拆账接口：模型不可用时 source = rule 并给出原因", pj.source === "rule" && Boolean(pj.error?.message), pj.error?.message);
+  // 单笔重录：和整句一样走模型（mode both），卡片上挂这一笔的来源徽标
+  await phone.locator(".l18-card").first().locator("button.l18-redo-btn").click();
+  await phone.fill(".l18-redo input", "猪肉三百");
+  await phone.click(".l18-redo button:has-text('识别')");
+  await phone.waitForSelector(".l18-card__via", { timeout: 70000 });
+  const via = (await text(phone, ".l18-card__via")) || "";
+  const redoCard = (await phone.locator(".l18-card").first().innerText()).replace(/\s+/g, " ");
+  if (aiOn) ok("单笔重录：SAIG 重录（带模型名），猪肉 ¥300 规则校验一致", (await phone.locator(".l18-card__via .ai-badge.ai").count()) === 1 && /SAIG 重录 · \S+/.test(via) && /猪肉/.test(redoCard) && /¥300/.test(redoCard) && /规则校验一致/.test(redoCard), `${via} | ${redoCard}`);
+  else ok("单笔重录：模型不可用时标「规则重录」并写原因", /规则重录/.test(via) && /模型未参与/.test(via), via);
+  ok("重录后仍是 2 笔、本次支出 ¥480", (await phone.locator(".l18-card").count()) === 2 && (await text(phone, ".l18-total")).includes("¥480"));
   await phone.click("button:has-text('确认入账')");
   await phone.waitForSelector(".l18-done");
   ok("入账完成：两笔采购已入账", (await text(phone, ".l18-done__t")) === "两笔采购已入账", `${((Date.now() - t0) / 1000).toFixed(1)} 秒`);
@@ -100,20 +121,71 @@ try {
   const dish = (await pc.locator(".l18-dish li").allInnerTexts()).map((s) => s.replace(/\s+/g, ""));
   ok("本周销量：鱼籽 370、经典 190、葱油 70", /370碗/.test(dish[0]) && /190碗/.test(dish[1]) && /70碗/.test(dish[2]), dish.join(" "));
 
-  /* 5. 明日备料 */
+  /* 5. 明日备料（默认实时天气：期望值按接口返回的天气和系数现算） */
+  // 理由接口先延迟 1.5 秒，确认加载中只显示占位：不挂 SAIG 徽标，也不先显示规则理由
+  const slow = async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue().catch(() => {});
+  };
+  await pc.route("**/ledger/prep/reason*", slow);
   await pc.click("button:has-text('查看明日备料')");
   await pc.waitForSelector(".l18-banner");
-  const banner = await text(pc, ".l18-banner");
-  ok("备料横幅：武汉 · 小雨（模拟天气）、建议备面 81 碗、待店主确认", /武汉 · 小雨/.test(banner) && /模拟天气/.test(banner) && /81 碗/.test(banner) && /待店主确认/.test(banner), banner.slice(0, 80));
-  const rows = (await pc.locator(".l18-ptable__r").allInnerTexts()).map((s) => s.replace(/\s+/g, ""));
+  await pc.waitForSelector(".l18-reason__wait", { timeout: 5000 }).catch(() => {});
+  const waiting = await pc.evaluate(() => {
+    const r = document.querySelector(".l18-reason");
+    return { wait: Boolean(r?.querySelector(".l18-reason__wait")), badge: r?.querySelectorAll(".ai-badge").length ?? -1, para: r?.querySelectorAll("p").length ?? -1 };
+  });
+  ok("备料理由加载中只显示占位（没有 SAIG 徽标、没有规则理由文字）", waiting.wait && waiting.badge === 0 && waiting.para === 0, JSON.stringify(waiting));
+  await pc.unroute("**/ledger/prep/reason*", slow);
+  const live = await (await desk.request.get(BASE + "api/app/ledger/prep")).json();
+  const lst = (await (await desk.request.get(BASE + "api/app/ledger/settings")).json()).settings;
+  const lw = live.weather;
+  const lf = lw.source === "default" ? 1 : lst.factors[lw.label] ?? 1;
+  const lplan = Math.round((live.basis.total / 7) * lf);
+  ok("默认天气来源是实时预报（Open-Meteo），店主没有预置天气", lst.weatherSource === "live" && lst.manualWeather === null, `${lst.weatherSource} / ${lst.manualWeather}`);
+  ok(
+    "备料按接口返回的天气算：系数取设置里该天气的系数，建议碗数 = 近 7 天日均 × 系数",
+    live.factor === lf && live.plan === lplan && live.computedPlan === lplan && live.basis.total === 630,
+    `${lw.city} · ${lw.label}（${lw.sourceText}${lw.source === "live" ? `，代码 ${lw.code}，降水 ${lw.precip} 毫米` : ""}）→ 系数 ${lf} → 630 ÷ 7 × ${lf} ≈ ${lplan} 碗`,
+  );
+  let banner = await text(pc, ".l18-banner");
+  ok(
+    lw.source === "live" ? "横幅：实时预报 · 天气和气温降水、建议碗数" : "横幅：天气获取失败时写明「天气获取失败」和按什么算",
+    banner.includes(`${lw.city} · ${lw.label}`) && banner.includes(`${lplan} 碗`) && (lw.source === "live" ? /实时预报/.test(banner) && /Open-Meteo/.test(banner) : /天气获取失败/.test(banner)),
+    banner.slice(0, 90),
+  );
+  let rows = (await pc.locator(".l18-ptable__r").allInnerTexts()).map((s) => s.replace(/\s+/g, ""));
+  ok(`鲜面条按 ${lplan} 碗 × 150 克算`, rows.some((r) => r.startsWith("鲜面条") && r.includes(`${lplan}碗×150克`)), rows[0]);
+  await pc.waitForFunction(() => !document.querySelector(".l18-reason__wait"), null, { timeout: 60000 }).catch(() => {});
+  let reason = await text(pc, ".l18-reason");
+  const liveAi = (await pc.locator(".l18-reason .ai-badge.ai").count()) === 1;
+  ok("备料理由：SAIG 理由（带模型名）或写明原因的规则理由", liveAi ? /SAIG 理由 · \S+/.test(reason) && reason.includes(String(lplan)) : /规则理由/.test(reason) && (await pc.locator(".l18-reason__why").count()) === 1, reason.slice(0, 100));
+  // 理由接口出错：标「规则理由」，显示规则版本
+  const fail = (route) => route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ ok: false, code: "upstream", message: "测试：理由接口出错" }) });
+  await pc.route("**/ledger/prep/reason*", fail);
+  await pc.reload();
+  await pc.waitForSelector(".l18-reason .ai-badge.rule", { timeout: 15000 }).catch(() => {});
+  reason = await text(pc, ".l18-reason");
+  ok("理由接口出错时标「规则理由」并显示规则版本", /规则理由/.test(reason) && /理由接口出错/.test(reason) && reason.includes(live.ruleReason.slice(0, 12)), reason.slice(0, 100));
+  await pc.unroute("**/ledger/prep/reason*", fail);
+
+  /* 5b. 关掉实时天气、用店主设定「小雨」核对设计算例（固定数字） */
+  console.log("· 以下备料数字按店主设定的「小雨」核对（设计算例），不依赖实时天气");
+  const setOwner = await desk.request.put(BASE + "api/app/ledger/settings", { data: { weatherSource: "owner", manualWeather: "小雨" } });
+  ok("切到店主设定：小雨", setOwner.ok());
+  await pc.reload();
+  await pc.waitForFunction(() => /小雨/.test(document.querySelector(".l18-banner")?.textContent || ""), null, { timeout: 15000 });
+  banner = await text(pc, ".l18-banner");
+  ok("备料横幅：店主设定 · 武汉 · 小雨、建议备面 81 碗、待店主确认", /武汉 · 小雨/.test(banner) && /店主设定/.test(banner) && /81 碗/.test(banner) && /待店主确认/.test(banner), banner.slice(0, 80));
+  rows = (await pc.locator(".l18-ptable__r").allInnerTexts()).map((s) => s.replace(/\s+/g, ""));
   const has = (name, basis, qty) => rows.some((r) => r.startsWith(name) && r.includes(basis) && r.endsWith(qty));
   ok("鲜面条 81 碗 × 150 克 = 12.15 千克", has("鲜面条", "81碗×150克", "12.15千克"));
   ok("黄瓜 81 碗 × 20 克 = 1.62 千克", has("黄瓜", "81碗×20克", "1.62千克"));
   ok("鱼籽 48 碗 × 8 克 = 384 克", has("鱼籽", "48碗×8克", "384克"));
   const why = await text(pc, ".l18-why");
   ok("为什么是 81 碗：630 碗、日均 90、下调 10%、90 × 0.9 ＝ 81", /630 碗/.test(why) && /90 碗/.test(why) && /10%/.test(why) && /90 × 0.9 ＝ 81 碗/.test(why));
-  await pc.waitForFunction(() => !document.querySelector(".l18-reason .ai-badge.pending"), null, { timeout: 40000 }).catch(() => {});
-  const reason = await text(pc, ".l18-reason");
+  await pc.waitForFunction(() => !document.querySelector(".l18-reason__wait"), null, { timeout: 60000 }).catch(() => {});
+  reason = await text(pc, ".l18-reason");
   ok("备料理由有来源标识且说得出依据", /(SAIG 理由|规则理由)/.test(reason) && /81|90|0\.9|48|370/.test(reason), reason.slice(0, 90));
   await pc.click("button:has-text('保存清单')");
   await pc.waitForSelector("text=✓ 已保存");

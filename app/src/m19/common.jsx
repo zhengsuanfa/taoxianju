@@ -113,7 +113,10 @@ export function logText(l) {
   const name = LOG_NAME[l.t] || l.t;
   if (l.t === "classified") return `${name}（${l.source === "ai" ? "模型" : "规则"}）：${LABEL[l.label]?.[0] || ""}`;
   if (l.t === "alerted") return `${name}${l.via === "import" ? "（导入时）" : ""}${Number.isFinite(l.ms) ? `，用时 ${l.ms} 毫秒` : ""}`;
-  if (l.t === "drafted") return `${name}（${l.source === "ai" ? "模型" : "规则"}${l.tone ? " · " + (TONES.find((x) => x[0] === l.tone)?.[1] || "") : ""}）`;
+  if (l.t === "drafted") {
+    const src = l.source === "ai" ? "模型" + (l.model ? " " + l.model : "") : l.source === "template" ? "规则模板 · 示例回复" : "规则";
+    return `${name}（${src}${l.tone ? " · " + (TONES.find((x) => x[0] === l.tone)?.[1] || "") : ""}${l.auto ? " · 打开时自动起草" : ""}）`;
+  }
   if (l.t === "previewed") return `${name}：${l.ok ? "通过" : "未通过"}`;
   if (l.t === "sent") return `${name}${l.receiptNo ? " · " + l.receiptNo : ""}`;
   if (l.note && (l.t === "masked" || l.t === "refused")) return `${name}：${l.note}`;

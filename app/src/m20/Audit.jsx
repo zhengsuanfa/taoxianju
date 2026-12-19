@@ -10,8 +10,9 @@ import { useStudio } from "./data.js";
 import { Preview, FontGate, StudioTabs, fmtTime } from "./parts.jsx";
 import { useDocs, NoPieces } from "./Studio.jsx";
 import { exportPdf, exportPng, download } from "./exporter.js";
+import { AiBadge } from "../ui/ai-ui.jsx";
 import { inspectFile } from "./meta.js";
-import { VIS } from "./scene.js";
+import { VIS, photoUrl } from "./scene.js";
 import "./studio.css";
 
 const CORNER = { br: "右下角", bl: "左下角", tr: "右上角", tl: "左上角" };
@@ -93,7 +94,7 @@ function Audit({ s, sources, exports, reloadExports }) {
           ["成品", "9 件", null],
           ["显式标识「AI 生成」", `${explicitOk} / 9`, "shop", explicitOk === 9 ? "green" : "red"],
           ["隐式标识已读回", `${implicitOk} / 9`, "ledger", implicitOk === 9 ? "green" : "orange"],
-          ["素材", `${sources.visuals.length} 张 AI 原稿`, "gift"],
+          ["素材", `${sources.visuals.length} 张预置图${sources.photos?.length ? ` + ${sources.photos.length} 张现场生成` : ""}`, "gift"],
         ]}
       />
       <div className="s20-audit__g">
@@ -125,7 +126,9 @@ function Audit({ s, sources, exports, reloadExports }) {
                 const ai = pf.items.find((i) => i.id === "ai");
                 const sc = self[row.piece];
                 const le = latest[row.piece];
-                const srcs = [...new Set(doc.elements.filter((e) => e.type === "image").map((e) => e.source))];
+                const imgs = doc.elements.filter((e) => e.type === "image");
+                const preset = [...new Set(imgs.filter((e) => e.source !== "saig").map((e) => e.source))];
+                const gen = imgs.find((e) => e.source === "saig")?.gen;
                 const mk = doc.elements.find((e) => e.type === "aimark");
                 return (
                   <tr key={row.piece}>
@@ -173,7 +176,15 @@ function Audit({ s, sources, exports, reloadExports }) {
                         </span>
                       )}
                     </td>
-                    <td className="s20-small">{srcs.join("、")}（AI 生成）</td>
+                    <td className="s20-small">
+                      {gen ? (
+                        <span className="s20-ai__src">
+                          <AiBadge source="ai" model={gen.model} />
+                          <span>现场生成</span>
+                        </span>
+                      ) : null}
+                      {preset.length ? <span>预置图（设计阶段生成）{preset.join("、")}</span> : null}
+                    </td>
                     <td>
                       <Btn size="sm" variant="plain" onClick={() => go(row.kind === "print" ? "w/studio/print/" + row.piece : "w/studio/post/" + row.meta.n)} aria-label={"编辑 " + row.meta.name}>
                         <Pencil size={14} />
@@ -270,7 +281,8 @@ function SourceTable({ sources }) {
   const usedName = (ids) => (Array.isArray(ids) ? ids.map((id) => sources.pieces.find((p) => p.id === id)?.name || (id === "view" ? "原图查看页" : id)).join("、") : ids);
   function rows() {
     return [
-      ...sources.visuals.map((v) => [v.id, v.name, v.file, v.px, "AI 生成", sources.gen.tool, sources.gen.date, v.ref, usedName(v.usedIn), v.crop, v.prompt]),
+      ...(sources.photos || []).map((p) => [p.id, "现场生成配图 · " + usedName([p.piece]), "（服务端 studio-photos）", `${p.w} × ${p.h}`, "AI 生成（运行时 SAIG 现场生成）", "SAIG " + p.model, new Date(p.at).toISOString().slice(0, 10), "无", usedName([p.piece]) + (p.inUse ? "（在用）" : "（历史版本）"), `请求 ${p.size}，按图片框裁切、缩放到 1080 宽`, p.prompt]),
+      ...sources.visuals.map((v) => [v.id, v.name, v.file, v.px, "AI 生成（预置图，设计阶段生成）", sources.gen.tool, sources.gen.date, v.ref, usedName(v.usedIn), v.crop, v.prompt]),
       ...sources.others.map((o) => [o.id, o.name, o.file, "", o.origin, o.tool, o.origin.startsWith("AI") ? sources.gen.date : "", "", o.usedIn, "", o.prompt]),
     ];
   }
@@ -285,7 +297,7 @@ function SourceTable({ sources }) {
     const lines = [
       "# 陶仙居 · 门店图文素材来源表",
       "",
-      `生成工具：${sources.gen.tool}；日期：${sources.gen.date}（${sources.gen.dateNote}）`,
+      `预置图生成工具：${sources.gen.tool}；日期：${sources.gen.date}（${sources.gen.dateNote}）${sources.photos?.length ? `；另有 ${sources.photos.length} 张由 SAIG 现场生成的配图（表中前几行）` : ""}`,
       `完整提示词：${sources.gen.promptFile}`,
       "",
       sources.gen.shared,
@@ -314,18 +326,44 @@ function SourceTable({ sources }) {
       }
     >
       <p className="s20-small muted">
-        {sources.gen.tool} · {sources.gen.dateNote} · 完整提示词见 {sources.gen.promptFile}。{sources.gen.shared}
+        预置图：{sources.gen.tool} · {sources.gen.dateNote} · 完整提示词见 {sources.gen.promptFile}。{sources.gen.shared}
       </p>
+      {sources.photos?.length > 0 && (
+        <div className="s20-src s20-src--gen">
+          {sources.photos.map((p) => (
+            <article key={p.id} className="s20-gen__i">
+              <span className="s20-cand__img">
+                <img src={photoUrl(p)} alt={`${p.id}（SAIG ${p.model} 现场生成，AI 生成）`} loading="lazy" />
+                <i aria-hidden="true">AI 生成</i>
+              </span>
+              <div>
+                <div className="s20-src__h">
+                  <b>{sources.pieces.find((x) => x.id === p.piece)?.name || p.piece}</b>
+                  <AiBadge source="ai" model={p.model} />
+                </div>
+                <span className="muted s20-small">
+                  现场生成 · {fmtTime(p.at)} · 请求 {p.size}，实得 {p.w} × {p.h} px · {p.inUse ? "在用" : "历史版本"}
+                </span>
+                <span className="s20-small s20-mono">{p.id}</span>
+                <details>
+                  <summary className="s20-small">提示词（只发了这段文字）</summary>
+                  <p className="s20-small s20-mono">{p.prompt}</p>
+                </details>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
       <div className="s20-src">
         {sources.visuals.map((v) => (
           <article key={v.id} className="s20-src__i">
-            <img src={VIS[v.id]?.src || v.file} alt={`${v.id} ${v.name}（AI 生成原稿）`} loading="lazy" />
+            <img src={VIS[v.id]?.src || v.file} alt={`${v.id} ${v.name}（预置图，设计阶段 AI 生成）`} loading="lazy" />
             <div>
               <div className="s20-src__h">
                 <b>
                   {v.id} · {v.name}
                 </b>
-                <Chip tone="orange">AI 生成</Chip>
+                <Chip tone="soft">预置图（设计阶段生成）</Chip>
               </div>
               <span className="muted s20-small">
                 {v.px} px · {sources.gen.date} · 参考图 {v.ref} · 用于 {usedName(v.usedIn)}

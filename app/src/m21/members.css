@@ -51,6 +51,10 @@
 .w21-send textarea { font-size: 15px; }
 .w21-ai { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .w21-foot { color: var(--muted); font-size: 12.5px; }
+/* SAIG 起草中：正文框显示占位并轻微流光 */
+.w21-send textarea.is-drafting { color: var(--muted); background: linear-gradient(90deg, var(--bg) 0%, #eef4ff 50%, var(--bg) 100%); background-size: 200% 100%; animation: w21-shimmer 1.4s linear infinite; }
+@keyframes w21-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .w21-send textarea.is-drafting { animation: none; } }
 .w21-guard { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border-radius: 10px; background: var(--mint); color: var(--green); font-size: 13.5px; line-height: 1.55; }
 .w21-guard svg { flex: none; margin-top: 2px; }
 .w21-preview { display: grid; gap: 10px; padding: 12px; border-radius: 12px; border: 1.5px solid #c9dbf6; background: #f7faff; }

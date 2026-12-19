@@ -2,6 +2,7 @@
 // 价格核对：文字里「菜名 … 18 元 / ¥18」要和当前菜单一致；不一致时可以一键改成菜单价。
 export { scanRedline, scanPII, EXTREME, EFFICACY } from "../../server/guard.mjs";
 import { scanRedline, scanPII } from "../../server/guard.mjs";
+import { PRICE_KEYS } from "../../server/seed/20-studio.mjs";
 
 const PRICE_RX = /^[^。！？\n]*?(?:¥\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*元)/;
 
@@ -34,14 +35,16 @@ export function syncPriceText(text, menu) {
   return t;
 }
 
-/** 图文 05 标题「20元，配个卤蛋」= 鱼籽炸酱面 + 卤蛋 */
-export const SUM_RULES = {
-  post5: [{ field: "title", ids: ["txj-yuzi", "txj-egg"], rx: /^(\d+(?:\.\d+)?)\s*元/ }],
-};
+/**
+ * 合计价规则：小红书图文标题以「N 元」开头、这张图上又排了两个以上价签时（例如图文 05「20元，配个卤蛋」），
+ * N 必须等于这张图价签各项菜单价之和。价签项取自成品的价格快照键（server/seed/20-studio.mjs 的 PRICE_KEYS）。
+ */
+const SUM_RX = /^(\d+(?:\.\d+)?)\s*元/;
+export const sumRule = (piece) => (String(piece || "").startsWith("post") && (PRICE_KEYS[piece] || []).length > 1 ? { field: "title", ids: PRICE_KEYS[piece], rx: SUM_RX } : null);
 
 export function sumMismatch(piece, texts, menu) {
   const out = [];
-  for (const r of SUM_RULES[piece] || []) {
+  for (const r of [sumRule(piece)].filter(Boolean)) {
     const m = r.rx.exec(String(texts?.[r.field] || ""));
     if (!m) continue;
     const want = r.ids.reduce((s, id) => s + (menu.find((x) => x.id === id)?.price ?? NaN), 0);

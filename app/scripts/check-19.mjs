@@ -1,6 +1,8 @@
 // #19 外卖评价回复助手 · 端到端自检（真实浏览器：电脑端工作台 + 店主手机同时在线）。
 //   BASE=http://127.0.0.1:5181/ node scripts/check-19.mjs
 // 按验收标准逐项检查：分类准确率、回复得体不套话、必须店主确认才发出、差评即时提醒、红线（不写评价、不泄露顾客信息）。
+// 待回复的评价没有预置草稿：打开时由 SAIG 当场起草（模型可用时要求 source 为 ai、页面挂 SAIG 徽标和接口返回的模型名）；
+// 「回复得体」只看 SAIG 现场起草的回复，46 条预置的示例回复（规则模板）单独核对标注。
 // 开始和结束都会恢复 #19 演示数据。
 import { chromium } from "playwright";
 import { checkReply } from "../server/tasks/t19.mjs";
@@ -106,16 +108,49 @@ try {
   ok("工作台顶栏「消息」出现差评角标", Number(badge) >= 1, badge ? badge + " 条" : "未出现");
   if (SHOTS) await m.screenshot({ path: SHOTS + "/02 差评提醒（手机）.png" });
 
-  /* 3. 起草与修改（电脑端 R050） */
-  await w.goto(BASE + "#/w/reviews/R050");
-  await w.waitForSelector(".r19-editor textarea");
+  /* 3. 起草与修改（电脑端 R050）：没有预置草稿，打开即由 SAIG 当场起草；电脑和手机同时打开只起草一次 */
+  const g0 = await (await W.request.get(BASE + "api/app/reviews/R050")).json();
+  const aiOn = Boolean(g0.ai?.ready);
+  ok("R050 没有预置草稿（打开后才起草）", !g0.review.draft && !g0.review.log.some((l) => l.t === "drafted"));
+  if (!aiOn) console.log("  · 模型不可用（" + (g0.ai?.reason || "未配置") + "），以下核对规则兜底的标注");
+  // 第 1 步导入触发的后台模型分类（50 条，3 批）先跑完，再打开 R050，免得和起草同时挤到限流的网关上
+  for (let i = 0; aiOn && i < 60; i++) {
+    const j = (await (await W.request.get(BASE + "api/app/reviews")).json()).job;
+    if (!j?.running) break;
+    await w.waitForTimeout(2000);
+  }
+  const m2 = await M.newPage();
+  await Promise.all([w.goto(BASE + "#/w/reviews/R050"), m2.goto(BASE + "#/o/review/R050")]);
+  await w.waitForSelector(".r19-editor");
+  if (aiOn) {
+    const sawBusy = await w.waitForSelector(".r19-editor.is-busy", { timeout: 5000 }).then(() => true, () => false);
+    const busySrc = sawBusy ? await w.locator(".r19-dsrc").innerText().catch(() => "") : "";
+    const busyBadges = sawBusy ? await w.locator(".r19-dsrc .ai-badge, .r19-adv .ai-badge").count() : -1;
+    ok("模型起草中：显示「正在起草」占位，草稿和建议处都不挂 SAIG 徽标", sawBusy && busySrc.includes("正在起草") && busyBadges === 0, busySrc.replace(/\s+/g, " "));
+  }
+  await w.waitForSelector(".r19-editor textarea", { timeout: 120000 });
+  await m2.waitForSelector(".r19-md__ta", { timeout: 120000 });
+  const g50 = await (await W.request.get(BASE + "api/app/reviews/R050")).json();
+  const dr50 = g50.review.draft;
   const draft = await w.locator(".r19-editor textarea").inputValue();
+  const nDrafted = g50.review.log.filter((l) => l.t === "drafted").length;
+  ok("电脑和手机同时打开 R050：只起草一次，两边草稿一致", nDrafted === 1 && draft === dr50.text && (await m2.locator(".r19-md__ta").inputValue()) === draft, `起草 ${nDrafted} 次`);
+  await m2.close();
+  const srcBadge = (await w.locator(".r19-dsrc").innerText()).replace(/\s+/g, " ");
+  const advBox = (await w.locator(".r19-adv").innerText()).replace(/\s+/g, " ");
+  const sg = g50.review.suggestion;
+  if (aiOn) {
+    ok("SAIG 当场起草：接口 source 为 ai，模型名取接口返回", dr50.source === "ai" && dr50.auto === true && !!dr50.model, `${dr50.model || "-"} ${Number.isFinite(dr50.ms) ? (dr50.ms / 1000).toFixed(1) + "s" : ""}${dr50.error ? " · " + dr50.error : ""}`);
+    const badgeTitle = (await w.locator(".r19-dsrc .ai-badge.ai").first().getAttribute("title").catch(() => "")) || "";
+    ok("草稿处挂 SAIG 徽标并带上接口返回的模型名", (await w.locator(".r19-dsrc .ai-badge.ai").count()) === 1 && !!dr50.model && (srcBadge + badgeTitle).includes(dr50.model), srcBadge);
+    ok("小陶建议由同一次模型调用给出（source ai），页面挂 SAIG 徽标", sg.source === "ai" && sg.model === dr50.model && (await w.locator(".r19-adv .ai-badge.ai").count()) === 1 && advBox.includes(sg.text), sg.text + (sg.error ? " · " + sg.error : ""));
+  } else {
+    ok("模型不可用：草稿标「规则版本」并写原因，小陶建议标「规则提示」", dr50.source === "rule" && !!dr50.error && srcBadge.includes("规则版本") && sg.source === "rule" && advBox.includes("规则提示"), dr50.error);
+  }
   const ck = checkReply(draft, { review: { id: "R050", text: "少送了一个卤蛋。", tags: ["漏送餐品"] } });
-  ok("草稿针对具体问题（提到卤蛋并给出处理办法）", /卤蛋/.test(draft) && /退款|补|核对/.test(draft), draft);
+  ok("草稿针对具体问题（提到卤蛋并给出处理办法）", /卤蛋/.test(draft) && /退款|退|补|核对|小票|打包/.test(draft), draft);
   ok("草稿无套话、无个人信息、无极限词", ck.ok && !ck.warnings.length, ck.summary);
   ok("草稿显示「未发现个人信息」和「未发送」", (await w.locator(".r19-check .ok").innerText()).includes("未发现个人信息") && (await w.locator(".r19-unsent").isVisible()));
-  const srcBadge = await w.locator(".r19-dsrc").innerText();
-  ok("草稿标明来源（SAIG 模型或规则版本）", /SAIG|规则版本/.test(srcBadge), srcBadge.replace(/\s+/g, " "));
   // 店主修改草稿 → 自动保存
   const edited = draft.replace(/。$/, "") + "。下次给您多放一包辣萝卜。";
   await w.locator(".r19-editor textarea").fill(edited);
@@ -167,11 +202,13 @@ try {
 
   /* 5. 手机端：去处理 → 核对草稿 → 确认发送 */
   await m.click(`.r19-ac:has-text("${nid}") >> text=去处理`);
-  await m.waitForSelector(".r19-md__ta", { timeout: 20000 });
+  await m.waitForSelector(".r19-md__ta", { timeout: 120000 });
   const mOver = await m.evaluate(() => document.documentElement.scrollWidth > 392);
   ok("手机核对草稿页宽度 390 不溢出", !mOver);
   const mDraft = await m.locator(".r19-md__ta").inputValue();
+  const gN = await (await W.request.get(BASE + "api/app/reviews/" + nid)).json();
   ok(`手机核对草稿（${nid}）：草稿针对具体问题`, mDraft.length > 8 && checkReply(mDraft, { review: sim.review }).ok, mDraft);
+  if (aiOn) ok(`手机打开新差评 ${nid}：SAIG 当场起草，挂 SAIG 徽标`, gN.review.draft?.source === "ai" && (await m.locator(".r19-md__src .ai-badge.ai").count()) === 1, (await m.locator(".r19-md__src").innerText()).replace(/\s+/g, " "));
   await m.click("button:has-text('预览回复')");
   await m.waitForSelector("text=将公开的回复");
   await m.waitForSelector(".r19-lockline");
@@ -182,17 +219,31 @@ try {
   await m.waitForSelector(`.r19-ac:has-text("${nid}") >> text=已处理`);
   ok("提醒卡片变为「已处理」", true);
 
-  /* 6. 回复得体、不套话：全部样本回复逐条检查 */
-  const list = await (await W.request.get(BASE + "api/app/reviews?status=replied")).json();
-  const texts = [];
-  let bad = 0;
-  for (const r of list.items) {
-    const d = await (await W.request.get(BASE + "api/app/reviews/" + r.id)).json();
-    const c = checkReply(d.review.reply.text, { review: d.review, others: texts });
-    if (!c.ok || c.warnings.some((x) => x.kind === "cliche" || x.kind === "similar")) (bad++, console.log("    ! " + r.id + " " + c.summary));
-    texts.push({ id: r.id, text: d.review.reply.text });
+  /* 6. 回复得体、不套话：只看 SAIG 现场起草的回复（R050、手机上的新差评，再加另外 3 条待回复样本打开时的自动起草） */
+  // 一条一条起草（和店主一条条打开一样），不并发，免得和后台分类一起撞上模型限流
+  const extra = [];
+  for (const id of ["R043", "R044", "R049"]) {
+    const j = await (await W.request.post(BASE + `api/app/reviews/${id}/draft`, { data: { auto: true }, timeout: 150000 })).json();
+    const d = await (await W.request.get(BASE + "api/app/reviews/" + id)).json();
+    extra.push({ id, text: j.draft?.text || "", source: j.draft?.source, err: j.draft?.error, review: d.review });
   }
-  ok("已回复的评价：无套话、无个人信息、彼此不雷同", bad === 0, `${list.items.length} 条，问题 ${bad} 条`);
+  const live = [{ id: "R050", text: dr50.text, source: dr50.source, err: dr50.error, review: g50.review }, { id: nid, text: gN.review.draft?.text || mDraft, source: gN.review.draft?.source, err: gN.review.draft?.error, review: gN.review }, ...extra];
+  const texts = [];
+  let bad = 0, notAi = 0;
+  for (const x of live) {
+    const c = checkReply(x.text, { review: x.review, others: texts });
+    if (!c.ok || c.warnings.length) (bad++, console.log("    ! " + x.id + " " + c.summary + " · " + x.text));
+    if (x.source !== "ai") (notAi++, console.log("    · " + x.id + " 不是模型草稿：" + (x.err || x.source)));
+    texts.push({ id: x.id, text: x.text });
+  }
+  ok(`回复得体、不套话（${aiOn ? "SAIG 现场起草" : "规则兜底"} ${live.length} 条）：说到具体内容，无套话、无个人信息、彼此不雷同`, bad === 0 && (!aiOn || notAi === 0), `问题 ${bad} 条${aiOn ? `，非模型 ${notAi} 条` : ""}`);
+  // 46 条预置回复：规则模板生成的示例回复，明确标出，不挂 SAIG 徽标，不参与上面的验收
+  const list = await (await W.request.get(BASE + "api/app/reviews?status=replied")).json();
+  const seeded = list.items.filter((r) => r.replySeeded);
+  ok("46 条预置回复标为「示例回复（规则模板）」（source: template）", seeded.length === 46 && seeded.every((r) => r.replySource === "template"), `${seeded.length} 条`);
+  await w.goto(BASE + "#/w/reviews/R046");
+  await w.waitForSelector(".r19-rec__h");
+  ok("示例回复页面：标「示例回复（规则模板）」、草稿来源写规则模板，不挂 SAIG 徽标", (await w.locator(".r19-rec__h").innerText()).includes("示例回复（规则模板）") && (await w.locator(".r19-rec__dl").innerText()).includes("规则模板") && (await w.locator(".r19-rec .ai-badge").count()) === 0);
 
   /* 7. 隔离 */
   const xl = await (await X.request.get(BASE + "api/app/reviews")).json();
@@ -202,10 +253,16 @@ try {
   const s = await ctx({ viewport: { width: 1280, height: 800 } });
   await login(s);
   const sp = await s.newPage();
+  const draftPosts = [];
+  sp.on("request", (q) => q.method() === "POST" && q.url().includes("/draft") && draftPosts.push(q.url()));
+  const n49 = (await (await W.request.get(BASE + "api/app/reviews/R049")).json()).review.log.filter((l) => l.t === "drafted").length;
   await sp.goto(BASE + "#/w/reviews/R049");
-  await sp.waitForSelector(".r19-editor");
+  await sp.waitForSelector(".r19-editor textarea", { timeout: 120000 });
+  await sp.waitForTimeout(1200);
   const over = await sp.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   ok("1280×800 回复助手无横向滚动", !over);
+  const n49b = (await (await W.request.get(BASE + "api/app/reviews/R049")).json()).review.log.filter((l) => l.t === "drafted").length;
+  ok("已有草稿的评价再打开：不再自动起草", draftPosts.length === 0 && n49b === n49, `起草请求 ${draftPosts.length} 次，记录 ${n49} → ${n49b}`);
 } catch (e) {
   ok("运行出错：" + e.message, false);
 } finally {

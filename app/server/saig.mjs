@@ -336,7 +336,8 @@ export async function image(o = {}, cfg = loadConfig()) {
     }, o.signal);
     const d = j.data?.[0];
     if (!d) throw new AiError("empty");
-    if (d.b64_json) return { dataUrl: "data:image/png;base64," + d.b64_json, model, ms: Date.now() - started };
+    const got = j.model || model; // 模型名取接口返回值
+    if (d.b64_json) return { dataUrl: "data:image/png;base64," + d.b64_json, model: got, ms: Date.now() - started };
     if (!d.url) throw new AiError("empty");
     let r;
     try {
@@ -347,7 +348,7 @@ export async function image(o = {}, cfg = loadConfig()) {
     if (!r.ok) throw new AiError("upstream", "配图已生成，但下载失败。");
     const type = (r.headers.get("content-type") || "image/png").split(";")[0];
     const buf = Buffer.from(await r.arrayBuffer());
-    return { dataUrl: `data:${type};base64,${buf.toString("base64")}`, model, ms: Date.now() - started, revisedPrompt: d.revised_prompt };
+    return { dataUrl: `data:${type};base64,${buf.toString("base64")}`, model: got, ms: Date.now() - started, revisedPrompt: d.revised_prompt };
   } finally {
     release();
   }

@@ -1,5 +1,6 @@
-// #18 店主语音记账和备料建议：解析器、设计稿算例、日报周报、备料建议、红线（账目只归店主本人）。
+// #18 店主语音记账和备料建议：解析器、模型为主规则校验、设计稿算例、日报周报、备料建议（实时天气 / 店主设定）、红线（账目只归店主本人）。
 // 运行：SAIG_DISABLED=1 node --test test/18-ledger.test.mjs
+// 不联网：模型关闭（SAIG_DISABLED=1），实时天气关闭（TXJ_WEATHER=off），需要预报的用例用 setWeatherFetch 注入假的 Open-Meteo 返回。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -10,10 +11,12 @@ process.env.TXJ_DATA_DIR = mkdtempSync(path.join(os.tmpdir(), "txj18-test-"));
 process.env.SAIG_DISABLED = "1";
 process.env.TXJ_TODAY = "2026-12-18";
 process.env.SAIG_LOG = "off";
+process.env.TXJ_WEATHER = "off";
 
 const { handle } = await import("../server/api.mjs");
 const { col } = await import("../server/store.mjs");
-const { parseRule, cnToNum, judge, crossCheck } = await import("../server/tasks/t18.mjs");
+const { parseRule, cnToNum, judge, checkByRule, ruleReason } = await import("../server/tasks/t18.mjs");
+const { setWeatherFetch, weatherLabel } = await import("../server/routes/r18.mjs");
 const { VOICE_TESTS } = await import("../server/seed/18-voice-tests.mjs");
 
 const B = "http://127.0.0.1/api/app/";
@@ -67,18 +70,47 @@ test("语音识别连写、合并金额、未知项目、补记昨天", () => {
   assert.ok(e[0].needsConfirm, "说的金额和 数量×菜单价 对不上要标黄");
 });
 
-test("交叉核对：规则与模型一致不标黄；只差菜品时配成一对并标黄", () => {
+test("模型为主、规则校验：一致不标黄；不一致仍用模型结果并写明哪里不一致", () => {
   const m = menu();
-  const rule = parseRule("炸酱面卖了九十碗", m).entries;
   const yuzi = m.find((x) => x.key === "yuzi");
-  const ai = [{ key: "a1", type: "sale", item: yuzi.name, menuId: yuzi.id, qty: 90, unit: "碗", price: 18, amount: 1620, flags: [], needsConfirm: true }];
-  const out = crossCheck(rule, ai);
+  // 只差菜品：用模型的「鱼籽炸酱面」，标黄写出规则理解为经典
+  const rule = parseRule("炸酱面卖了九十碗", m).entries;
+  const ai = [{ key: "a1", type: "sale", item: yuzi.name, menuId: yuzi.id, qty: 90, unit: "碗", price: 18, amount: 1620, flags: [], needsConfirm: false }];
+  const out = checkByRule(ai, rule);
   assert.equal(out.length, 1, "同一句话不能拆成两笔");
+  assert.equal(out[0].menuId, yuzi.id, "账目用模型的拆分结果");
+  assert.equal(out[0].check, "differ");
   assert.ok(out[0].needsConfirm);
+  assert.match(out[0].flags.at(-1).text, /规则校验：菜品、金额不一致（规则理解为「销售 经典炸酱面 90碗 ¥1260」）/);
+  // 一致：不标黄，写明「规则校验一致」
   const same = parseRule("交电费两百五", m).entries;
-  const agree = crossCheck(same, same.map((e) => ({ ...e })));
+  const agree = checkByRule(same.map((e) => ({ ...e, flags: [] })), same);
   assert.equal(agree[0].check, "agree");
   assert.ok(!agree[0].needsConfirm);
+  assert.ok(agree[0].flags.some((f) => f.text === "规则校验一致"));
+  // 金额不一致
+  const pork = parseRule("今天进猪肉三百元", m).entries;
+  const diff = checkByRule([{ ...pork[0], key: "a2", amount: 320, stated: 320, flags: [] }], pork);
+  assert.equal(diff[0].amount, 320, "金额用模型的（模型的金额已经过「原话里有这个数」的校验）");
+  assert.deepEqual(diff[0].diff, ["金额"]);
+  assert.ok(diff[0].needsConfirm);
+  // 模型漏了一笔：规则听到的附在后面标黄；模型多出的一笔也标黄
+  const two = parseRule("进猪肉三百，面粉一百八", m).entries;
+  const more = checkByRule([{ ...two[0], key: "a3", flags: [] }, { key: "a4", type: "expense", item: "电费", menuId: null, qty: null, unit: "", amount: 200, flags: [], needsConfirm: false }], two);
+  assert.deepEqual(more.map((e) => [e.item, e.check, e.needsConfirm]), [["猪肉", "agree", false], ["电费", "ai-only", true], ["面粉", "rule-only", true]]);
+});
+
+test("拆账接口：模型关闭时退回规则结果，source 如实为 rule 并写明原因", async () => {
+  for (const mode of [undefined, "both", "ai"]) {
+    const p = (await call("POST", "ledger/parse", { text: "进猪肉三百，面粉一百八", mode }, owner)).body;
+    assert.equal(p.source, "rule", String(mode));
+    assert.match(p.error.message, /SAIG_DISABLED|关闭|未配置/);
+    assert.deepEqual(p.entries.map((e) => [e.type, e.item, e.amount]), [["purchase", "猪肉", 300], ["purchase", "面粉", 180]]);
+    assert.ok(!p.entries.some((e) => e.check), "规则结果不冒充模型校验");
+  }
+  const r = (await call("POST", "ledger/parse", { text: "进猪肉三百", mode: "rule" }, owner)).body;
+  assert.equal(r.source, "rule");
+  assert.equal(r.error, undefined, "明确要规则版本时不算降级");
 });
 
 /* ---------------- 设计稿算例 ---------------- */
@@ -117,38 +149,67 @@ test("周报：12.12—12.18 收入 10160、支出 2980、差额 7180、630 碗"
   assert.equal(sum, w.kpi.income);
 });
 
-test("备料：小雨 0.9 → 81 碗；鲜面条 12.15 千克、黄瓜 1.62 千克、鱼籽 48 份 384 克", async () => {
+test("备料默认用实时预报；取不到时页面写明「天气获取失败」，店主没设定就按平常客流", async () => {
+  await reset();
+  const st = (await call("GET", "ledger/settings", null, owner)).body.settings;
+  assert.equal(st.weatherSource, "live", "默认用实时预报");
+  assert.equal(st.manualWeather, null, "默认没有店主设定的天气（不再预置「小雨」）");
   const p = (await call("GET", "ledger/prep", null, owner)).body;
   assert.equal(p.date, "2026-12-19");
-  assert.equal(p.weather.label, "小雨");
-  assert.equal(p.weather.source, "owner");
-  assert.equal(p.factor, 0.9);
-  assert.equal(p.basis.total, 630);
-  assert.equal(p.basis.avgShown, 90);
-  assert.equal(p.plan, 81);
-  assert.equal(p.dishes.find((d) => d.key === "yuzi").plan, 48);
-  const item = (k) => p.items.find((i) => i.name === k);
-  assert.equal(item("鲜面条").display, "12.15 千克");
-  assert.equal(item("黄瓜").display, "1.62 千克");
-  assert.equal(item("鱼籽").display, "384 克");
-  assert.match(p.ruleReason, /370/);
-  assert.match(p.ruleReason, /48/);
-  const r = (await call("GET", "ledger/prep/reason", null, owner)).body;
-  assert.equal(r.source, "rule", "模型关闭时理由走规则版本");
-  assert.ok(r.text.length > 10);
+  assert.equal(p.weather.source, "default");
+  assert.ok(p.weather.fallback);
+  assert.match(p.weather.error, /^天气获取失败（实时天气已关闭）/);
+  assert.equal(p.weather.city, "武汉");
+  assert.equal(p.factor, 1);
+  assert.equal(p.plan, 90);
+  assert.match(p.ruleReason, /^天气获取失败，按平常客流算，不调整。/);
+  const t = (await call("GET", "weather/tomorrow", null, owner)).body;
+  assert.notEqual(t.live.source, "live");
+  assert.match(t.live.error, /天气获取失败/);
+});
+
+test("店主设定小雨 0.9 → 81 碗；鲜面条 12.15 千克、黄瓜 1.62 千克、鱼籽 48 碗 384 克", async () => {
+  const st = (await call("GET", "ledger/settings", null, owner)).body.settings;
+  assert.equal((await call("PUT", "ledger/settings", { weatherSource: "owner", manualWeather: "小雨" }, owner)).status, 200);
+  try {
+    const p = (await call("GET", "ledger/prep", null, owner)).body;
+    assert.equal(p.weather.label, "小雨");
+    assert.equal(p.weather.source, "owner");
+    assert.ok(!p.weather.fallback);
+    assert.equal(p.weather.sourceText, "店主设定");
+    assert.equal(p.factor, 0.9);
+    assert.equal(p.basis.total, 630);
+    assert.equal(p.basis.avgShown, 90);
+    assert.equal(p.plan, 81);
+    assert.equal(p.dishes.find((d) => d.key === "yuzi").plan, 48);
+    const item = (k) => p.items.find((i) => i.name === k);
+    assert.equal(item("鲜面条").display, "12.15 千克");
+    assert.equal(item("黄瓜").display, "1.62 千克");
+    assert.equal(item("鱼籽").display, "384 克");
+    assert.match(p.ruleReason, /按店主设定的小雨算/);
+    assert.match(p.ruleReason, /370/);
+    assert.match(p.ruleReason, /鱼籽只用在鱼籽炸酱面上，按 48 碗备 384 克/);
+    const r = (await call("GET", "ledger/prep/reason", null, owner)).body;
+    assert.equal(r.source, "rule", "模型关闭时理由走规则版本");
+    assert.ok(r.reason, "并写明为什么没用模型");
+    assert.equal(r.text, p.ruleReason);
+  } finally {
+    await call("PUT", "ledger/settings", st, owner);
+  }
 });
 
 test("改天气系数、手动改碗数、保存清单都会重算", async () => {
   const st = (await call("GET", "ledger/settings", null, owner)).body.settings;
-  const put = await call("PUT", "ledger/settings", { ...st, manualWeather: "晴" }, owner);
+  const own = { ...st, weatherSource: "owner", manualWeather: "小雨" };
+  const put = await call("PUT", "ledger/settings", { ...own, manualWeather: "晴" }, owner);
   assert.equal(put.status, 200);
   let p = (await call("GET", "ledger/prep", null, owner)).body;
   assert.equal(p.factor, 1);
   assert.equal(p.plan, 90);
-  await call("PUT", "ledger/settings", { ...st, factors: { ...st.factors, 小雨: 0.8 } }, owner);
+  await call("PUT", "ledger/settings", { ...own, factors: { ...st.factors, 小雨: 0.8 } }, owner);
   p = (await call("GET", "ledger/prep", null, owner)).body;
   assert.equal(p.plan, 72);
-  await call("PUT", "ledger/settings", st, owner);
+  await call("PUT", "ledger/settings", own, owner);
   p = (await call("GET", "ledger/prep?bowls=85", null, owner)).body;
   assert.equal(p.plan, 85);
   assert.ok(p.adjusted);
@@ -159,33 +220,77 @@ test("改天气系数、手动改碗数、保存清单都会重算", async () =>
   assert.equal(p.saved.plan, 81);
   const bad = await call("PUT", "ledger/settings", { ...st, factors: { ...st.factors, 小雨: 9 } }, owner);
   assert.equal(bad.status, 400);
+  assert.equal((await call("PUT", "ledger/settings", { manualWeather: "冰雹" }, owner)).status, 400);
+  assert.equal((await call("PUT", "ledger/settings", { manualWeather: null }, owner)).body.settings.manualWeather, null, "可以清空店主设定");
+  await call("PUT", "ledger/settings", st, owner);
 });
 
-test("实时天气：Open-Meteo 正常时采用预报；失败时退回店主设定并写明原因", async () => {
+test("天气代码 + 降水量 → 系数表里的天气", () => {
+  const cases = [
+    [0, 0, "晴"], [1, 0, "晴"], [2, 0, "多云"], [3, 0, "阴"], [45, 0, "雾"], [3, 2.5, "小雨"],
+    [51, 0.1, "小雨"], [61, 3, "小雨"], [63, null, "中雨"], [63, 5, "小雨"], [61, 15, "中雨"], [65, 40, "大雨"],
+    [80, 4, "阵雨"], [81, 12, "中雨"], [95, 10, "雷阵雨"], [71, 2, "小雪"], [73, 5, "中雪"], [75, 9, "大雪"],
+  ];
+  for (const [code, precip, want] of cases) assert.equal(weatherLabel(code, precip), want, `${code} / ${precip}`);
+  assert.equal(weatherLabel(null, 3), null);
+});
+
+test("实时天气：用明天的天气代码和降水算系数；请求只带经纬度；失败或超时按店主设定并写明", async () => {
   const st = (await call("GET", "ledger/settings", null, owner)).body.settings;
-  const real = globalThis.fetch;
+  const urls = [];
+  const daily = (code, precip) => async (url) => {
+    urls.push(url);
+    return { daily: { time: ["2026-12-18", "2026-12-19"], weather_code: [3, code], precipitation_sum: [0, precip], temperature_2m_max: [9, 7], temperature_2m_min: [3, 2] } };
+  };
   try {
-    globalThis.__txj18.weather = null;
-    globalThis.fetch = async () =>
-      new Response(JSON.stringify({ daily: { time: ["2026-12-18", "2026-12-19"], weathercode: [3, 63], precipitation_sum: [0, 8.2], temperature_2m_max: [9, 7], temperature_2m_min: [3, 2] } }), { headers: { "content-type": "application/json" } });
-    await call("PUT", "ledger/settings", { ...st, weatherSource: "live" }, owner);
+    await call("PUT", "ledger/settings", { weatherSource: "live", manualWeather: "小雨" }, owner);
+    setWeatherFetch(daily(63, 12.4));
     let p = (await call("GET", "ledger/prep", null, owner)).body;
     assert.equal(p.weather.source, "live");
+    assert.equal(p.weather.sourceText, "Open-Meteo 实时预报");
     assert.equal(p.weather.label, "中雨");
+    assert.equal(p.weather.precip, 12.4);
     assert.equal(p.factor, 0.85);
     assert.equal(p.plan, 77); // 90 × 0.85 = 76.5 → 77
-    globalThis.__txj18.weather = null;
-    globalThis.fetch = async () => {
+    assert.match(p.ruleReason, /^明天实时预报中雨/);
+    // 请求里只有经纬度、要哪些字段和时区，不带店主或账目数据
+    const u = new URL(urls[0]);
+    assert.equal(u.origin + u.pathname, "https://api.open-meteo.com/v1/forecast");
+    assert.deepEqual([...u.searchParams.keys()].sort(), ["daily", "latitude", "longitude", "timezone"]);
+    assert.equal(u.searchParams.get("latitude"), "30.59");
+    assert.equal(u.searchParams.get("longitude"), "114.3");
+    assert.ok(!/u1|taoxianju|txj|猪肉|1620/.test(urls[0]));
+    // 系数随预报变：大雨 0.75 → 68 碗
+    setWeatherFetch(daily(61, 30));
+    p = (await call("GET", "ledger/prep", null, owner)).body;
+    assert.equal(p.weather.label, "大雨");
+    assert.equal(p.plan, Math.round(90 * 0.75));
+    // 网络错误：按店主设定的小雨，页面写明「天气获取失败，按店主设定」
+    setWeatherFetch(async () => {
       throw new Error("网络不通");
-    };
+    });
     p = (await call("GET", "ledger/prep", null, owner)).body;
     assert.equal(p.weather.source, "owner");
+    assert.ok(p.weather.fallback);
     assert.equal(p.weather.label, "小雨");
-    assert.match(p.weather.error, /已改用店主设定/);
+    assert.equal(p.weather.sourceText, "天气获取失败，按店主设定");
+    assert.match(p.weather.error, /天气获取失败（网络不通），按店主设定的「小雨」算/);
     assert.equal(p.plan, 81);
+    assert.match(p.ruleReason, /^天气获取失败，按店主设定的小雨算/);
+    // 超时（测试里把 5 秒上限调短）
+    process.env.TXJ_WEATHER_TIMEOUT_MS = "80";
+    setWeatherFetch(() => new Promise(() => {}));
+    p = (await call("GET", "ledger/prep", null, owner)).body;
+    assert.equal(p.weather.source, "owner");
+    assert.match(p.weather.error, /秒没有响应/);
+    assert.equal(p.plan, 81);
+    // 预报里没有这一天（比如看很久以前的备料）
+    setWeatherFetch(daily(0, 0));
+    p = (await call("GET", "ledger/prep?date=2026-12-10", null, owner)).body;
+    assert.match(p.weather.error, /实时预报里没有这一天/);
   } finally {
-    globalThis.fetch = real;
-    globalThis.__txj18.weather = null;
+    delete process.env.TXJ_WEATHER_TIMEOUT_MS;
+    setWeatherFetch(null);
     await call("PUT", "ledger/settings", st, owner);
   }
 });

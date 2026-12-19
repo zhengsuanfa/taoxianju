@@ -5,7 +5,9 @@
 //   用来检验「导入即打码、回复不泄露」。
 // - HOLDOUT：20 条留出测试集，不参与调规则，只用来报告分类准确率。
 // - INCOMING：「模拟收到一条新评价」轮流使用的预置评价。
-// 时间都相对「今天」生成（R044–R050 在今天，其余在最近 6 天）。
+// - 46 条「已回复」样本自带一条示例回复：由规则模板（draftRule）生成，标 source:"template"、seeded:true，页面标「示例回复（规则模板）」，
+//   不是模型生成，也不用来验收「回复得体」。4 条待回复（R043、R044、R049、R050）不预置草稿，店主打开时由 SAIG 当场起草。
+// 时间都相对「今天」生成（R043–R050 在今天，其余在最近 6 天）。
 import { today, addDays, at } from "../clock.mjs";
 import { maskPII, scanPII } from "../guard.mjs";
 import { classifyRule, draftRule } from "../tasks/t19.mjs";
@@ -115,7 +117,7 @@ export function intake(text) {
   return { text: maskPII(raw), pii: kinds };
 }
 
-/** 50 条样本的初始状态（分类用规则版本；已回复的那些带一条示例回复记录） */
+/** 50 条样本的初始状态（分类用规则版本；已回复的那些带一条规则模板生成的示例回复记录；待回复的没有草稿） */
 export function sampleRows(shopId = "txj", ownerId = "u1") {
   const rows = [];
   const replies = [];
@@ -165,7 +167,7 @@ export function sampleRows(shopId = "txj", ownerId = "u1") {
       row.reply = {
         text: replyText,
         tone,
-        source: "rule",
+        source: "template", // 规则模板生成的示例回复，不是模型生成
         confirmedBy: ownerId,
         confirmedAt,
         sentAt,
@@ -173,16 +175,12 @@ export function sampleRows(shopId = "txj", ownerId = "u1") {
         platform,
         simulated: true,
         seeded: true,
+        note: "示例回复（规则模板）：模拟样本自带，不是模型生成",
         check: { ok: true, piiOk: true, summary: "未发现个人信息" },
       };
-      log.push({ t: "drafted", at: confirmedAt - 60000, seed: true, source: "rule", tone });
+      log.push({ t: "drafted", at: confirmedAt - 60000, seed: true, source: "template", tone });
       log.push({ t: "confirmed", at: confirmedAt, seed: true, by: ownerId });
       log.push({ t: "sent", at: sentAt, seed: true, receiptNo: row.reply.receiptNo });
-    } else if (no === "R050") {
-      // 设计稿的示例草稿：规则版本对「漏送卤蛋」的第一种说法
-      const d = draftRule({ ...row, id: no }, { tone, others: replies });
-      row.draft = { text: d, tone, source: "rule", at: t + 2000, edited: false };
-      log.push({ t: "drafted", at: t + 2000, seed: true, source: "rule", tone });
     }
     rows.push(row);
   }

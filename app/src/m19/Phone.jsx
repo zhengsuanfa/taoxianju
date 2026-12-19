@@ -127,6 +127,7 @@ function AlertCard({ r, fresh }) {
       <div className="r19-ac__bot">
         <span className="muted">
           {done ? "已回复" : "待回复"}
+          {done && r.replySeeded && <small>示例回复（规则模板）</small>}
           {!done && Number.isFinite(r.alertMs) && <small>提醒用时 {r.alertMs < 1000 ? r.alertMs + " 毫秒" : (r.alertMs / 1000).toFixed(1) + " 秒"}</small>}
         </span>
         {done ? (
@@ -327,6 +328,7 @@ function PhoneRecord({ r }) {
         <Pane className="r19-md">
           <div className="r19-md__h">
             <b>店主回复</b>
+            {rp.seeded && <Chip tone="gray">示例回复（规则模板）</Chip>}
             <Chip tone="green">已回复</Chip>
           </div>
           <p className="r19-md__txt r19-md__txt--box">{rp.text}</p>
@@ -341,7 +343,7 @@ function PhoneRecord({ r }) {
             {open ? "收起详细记录" : "查看详细记录"}
           </button>
           {open && <LogList review={r} />}
-          {rp.seeded && <p className="muted r19-small">这是模拟样本自带的示例回复记录。</p>}
+          {rp.seeded && <p className="muted r19-small">示例回复：模拟样本自带，由规则模板生成，不是 SAIG 模型现场起草的。</p>}
         </Pane>
       </div>
       <BarButtons a="返回差评提醒" onA={() => go("o/alerts")} b="电脑端查看" onB={() => go("w/reviews/" + r.id, { from: "alerts" })} aVariant="ghost" />

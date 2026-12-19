@@ -31,7 +31,7 @@ npm run dev        # http://127.0.0.1:5181/ ，评委导航页 http://127.0.0.1:
 
 ### 配置模型
 
-复制 `.env.example` 为 `.env`，填 `SAIG_API_KEY`（`.env` 已被忽略，不会提交）。密钥只在服务端读取，顺序为：环境变量 → `.env` → macOS 钥匙串。没有密钥时各题自动走规则版本。`SAIG_DISABLED=1` 可临时关闭模型。
+复制 `.env.example` 为 `.env`，填 `SAIG_API_KEY`（`.env` 已被忽略，不会提交）。密钥只在服务端读取，顺序为：环境变量 → `.env` → macOS 钥匙串（只有 `SAIG_KEYCHAIN_ACCOUNT`、`SAIG_KEYCHAIN_SERVICE` 都填了才读）。没有密钥时各题自动走规则版本。`SAIG_DISABLED=1` 可临时关闭模型。
 
 ## 评委演示导航
 

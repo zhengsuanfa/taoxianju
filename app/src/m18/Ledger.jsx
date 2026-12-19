@@ -19,6 +19,11 @@ const TABS = [
 const COLORS = ["#1354D6", "#25BAA6", "#FF9929", "#9B6BF2", "#E0528B"];
 const BAR_COLORS = ["#1354D6", "#25BAA6", "#EB5E18", "#9B6BF2", "#E0528B"];
 const dot = (d) => `${+d.slice(5, 7)}.${+d.slice(8, 10)}`;
+/** 天气来源的标签：实时预报 / 店主设定 / 天气获取失败后按店主设定或平常客流 */
+const weatherChip = (w) => (w.source === "live" ? "实时预报" : w.source === "owner" ? (w.fallback ? "按店主设定" : "店主设定") : "按平常客流");
+/** 实时预报的细节：气温、降水（缺的项不写） */
+const liveDetail = (w) =>
+  ["Open-Meteo 实时预报", w.tmin != null && w.tmax != null ? `${fmt(w.tmin)}–${fmt(w.tmax)}℃` : "", w.precip != null ? `降水 ${fmt(w.precip)} 毫米` : ""].filter(Boolean).join(" · ");
 
 /** 日期按钮：点开浏览器自带的日期选择 */
 function DateBox({ value, label, min, max, onChange }) {
@@ -390,7 +395,7 @@ function PrepView({ date, onSettings }) {
   useEffect(() => setBowls(null), [date]);
   const q = `date=${date}${bowls != null ? "&bowls=" + bowls : ""}`;
   const { data, error, loading, reload } = useApi("ledger/prep?" + q);
-  const reason = useApi(data ? "ledger/prep/reason?" + q : null, [data?.plan, data?.factor, data?.weather?.label, data?.basis?.total]);
+  const reason = useApi(data ? "ledger/prep/reason?" + q : null, [data?.plan, data?.factor, data?.weather?.label, data?.weather?.source, data?.basis?.total]);
   useLedgerEvents(() => reload());
   const [saving, setSaving] = useState(false);
   useEffect(() => {
@@ -417,16 +422,11 @@ function PrepView({ date, onSettings }) {
     <>
       <section className="l18-banner" aria-label="天气与计划">
         <div className="l18-banner__w">
-          <Chip tone="soft">{w.source === "live" ? "实时预报" : "模拟天气"}</Chip>
+          <Chip tone={w.fallback ? "orange" : "soft"}>{weatherChip(w)}</Chip>
           <b>
-            {w.city || "武汉"} <span>·</span> {w.label}
+            {w.city} <span>·</span> {w.label}
           </b>
-          <small className={w.error ? "is-warn" : ""}>
-            {w.error ||
-              (w.source === "live"
-                ? `Open-Meteo 实时预报 · ${fmt(w.tmin)}–${fmt(w.tmax)}℃ · 降水 ${fmt(w.precip)} 毫米`
-                : "店主设定的模拟天气")}
-          </small>
+          <small className={w.fallback ? "is-warn" : ""}>{w.source === "live" ? liveDetail(w) : w.error || "店主设定的天气"}</small>
           <button className="btn btn--plain l18-banner__set" onClick={onSettings}>
             <Settings2 size={14} /> 改天气、系数和每碗用料
           </button>
@@ -510,12 +510,32 @@ function PrepView({ date, onSettings }) {
             {data.adjusted && <small>店主调整为 {data.plan} 碗</small>}
           </div>
           <div className="l18-reason">
-            {reason.loading || !reason.data ? (
-              <AiBadge source="pending" label="SAIG 正在写理由" />
+            {reason.loading || (!reason.data && !reason.error) ? (
+              // 生成中只放占位：不挂 SAIG 徽标，也不先显示规则理由
+              <div className="l18-reason__wait" role="status" aria-live="polite">
+                <small>正在生成理由…</small>
+                <span className="skeleton" />
+                <span className="skeleton" />
+                <span className="skeleton" />
+              </div>
+            ) : reason.error ? (
+              <>
+                <AiBadge source="rule" label="规则理由" />
+                <span className="l18-reason__why">理由接口出错（{reason.error.message}），下面是规则版本</span>
+                <p>{data.ruleReason}</p>
+              </>
+            ) : reason.data.source === "ai" ? (
+              <>
+                <AiBadge source="ai" model={reason.data.model} ms={reason.data.ms} label="SAIG 理由" />
+                <p>{reason.data.text}</p>
+              </>
             ) : (
-              <AiBadge source={reason.data.source} model={reason.data.model} ms={reason.data.ms} label={reason.data.source === "ai" ? "SAIG 理由" : "规则理由"} error={reason.data.source === "rule" && reason.data.reason ? { friendly: reason.data.reason } : undefined} />
+              <>
+                <AiBadge source="rule" label="规则理由" />
+                {reason.data.reason && <span className="l18-reason__why">{reason.data.reason}</span>}
+                <p>{reason.data.text}</p>
+              </>
             )}
-            <p>{reason.data?.text || data.ruleReason}</p>
           </div>
         </Card>
       </div>
@@ -649,28 +669,30 @@ function SettingsDialog({ onClose }) {
         <div className="l18-set">
           <h4>明天的天气用哪个</h4>
           <div className="l18-set__src">
-            <label className={cx(s.weatherSource === "owner" && "is-on")}>
-              <input type="radio" name="src" checked={s.weatherSource === "owner"} onChange={() => setS({ ...s, weatherSource: "owner" })} />
-              <span>
-                <b>店主设定（模拟天气）</b>
-                <select value={s.manualWeather} onChange={(e) => setS({ ...s, manualWeather: e.target.value, weatherSource: "owner" })} aria-label="店主设定的天气">
-                  {data.weathers.map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </span>
-            </label>
             <label className={cx(s.weatherSource === "live" && "is-on")}>
               <input type="radio" name="src" checked={s.weatherSource === "live"} onChange={() => setS({ ...s, weatherSource: "live" })} />
               <span>
-                <b>实时预报（Open-Meteo · 武汉）</b>
+                <b>实时预报（Open-Meteo · {live?.place || live?.live?.city || "门店所在城市"}，默认）</b>
                 <small>
                   {!live
                     ? "正在查询明天的预报…"
                     : live.live?.source === "live"
-                      ? `明天 ${live.live.label} · ${fmt(live.live.tmin)}–${fmt(live.live.tmax)}℃ · 降水 ${fmt(live.live.precip)} 毫米`
+                      ? `明天 ${live.live.label} · ${liveDetail(live.live).replace("Open-Meteo 实时预报 · ", "")}`
                       : live.live?.error || "暂时查不到"}
                 </small>
+              </span>
+            </label>
+            <label className={cx(s.weatherSource === "owner" && "is-on")}>
+              <input type="radio" name="src" checked={s.weatherSource === "owner"} onChange={() => setS({ ...s, weatherSource: "owner", manualWeather: s.manualWeather || "多云" })} />
+              <span>
+                <b>店主设定</b>
+                <select value={s.manualWeather || ""} onChange={(e) => setS({ ...s, manualWeather: e.target.value || null })} aria-label="店主设定的天气">
+                  <option value="">不设定</option>
+                  {data.weathers.map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+                <small>选实时预报时，预报 5 秒内取不到也按这里的天气算；不设定就按平常客流（系数 1）。</small>
               </span>
             </label>
           </div>

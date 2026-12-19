@@ -344,3 +344,24 @@
   .l18-banner__s { margin-left: 22px; }
   .l18-ptable__h, .l18-ptable__r { padding-right: 18px; }
 }
+
+/* SAIG 拆账为主、规则校验：徽标旁的校验结论、识别中的占位、单笔重录的来源 */
+.l18-badge__chk { font-size: 12px; font-weight: 500; color: var(--green); }
+.l18-badge__chk.is-warn { color: var(--orange); }
+.l18-wait { display: grid; gap: 10px; padding: 16px; }
+.l18-wait .skeleton,
+.l18-reason__wait .skeleton { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, #eef3fb, #e1eafa, #eef3fb); background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+.l18-wait .skeleton:nth-child(2) { width: 82%; }
+.l18-wait .skeleton:nth-child(3) { width: 64%; }
+.l18-card__via { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.l18-redo__wait { font-size: 12px; color: var(--muted); }
+/* 备料理由：生成中只放占位，不显示任何理由文字 */
+.l18-reason__wait { display: grid; gap: 8px; width: 100%; }
+.l18-reason__wait small { font-size: 12.5px; color: var(--muted); }
+.l18-reason__wait .skeleton:nth-of-type(2) { width: 86%; }
+.l18-reason__wait .skeleton:nth-of-type(3) { width: 58%; }
+.l18-reason__why { font-size: 12px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  .l18-wait .skeleton,
+  .l18-reason__wait .skeleton { animation: none; }
+}

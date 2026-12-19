@@ -1,8 +1,16 @@
 // #20 门店图文：每件成品（2 张 A2 海报、1 张 A3 菜单、6 张小红书图文）的文字图层、价格快照、配文与版本记录。
 // 只有本店店主能读写（c.need + 按 c.owner.shopId 过滤）；文字保存前过红线词与个人信息检查。
 // 印刷稿、SVG 源文件、PNG 与 ZIP 都在浏览器里生成（离线也能用），这里只记导出记录（ProduceID）方便核对隐式标识。
+// 小红书图文的「小陶生成配图」：生图任务（tasks/t20.mjs studio.image）返回带隐式标识和签名的图片，店主确认后
+// POST /studio/piece/:id/photo 保存：核对签名与 AIGC 标识，图片写到数据目录 studio-photos/，成品记 photo 引用并生成新版本。
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { HttpError } from "../app.mjs";
-import { col, seeder, uid } from "../store.mjs";
+import { col, seeder, uid, DATA_DIR } from "../store.mjs";
+import { loadConfig } from "../config.mjs";
+import { photoSig, GEN_SIZE, MIN_GEN_W } from "../tasks/t20.mjs";
+import { imageInfo, readImageAigc } from "../../src/m20/aigc.js";
 import { registerReset } from "../lib/reset.mjs";
 import { scanRedline, scanPII } from "../guard.mjs";
 import { publish } from "../bus.mjs";
@@ -21,11 +29,26 @@ const seedMenu = () => {
 
 seeder("studio", () => studioSeed(seedMenu(), SHOP));
 seeder("studio_exports", () => []);
+seeder("studio_photos", () => []);
 
-// 重置：只恢复陶仙居的图文（文字、价格快照、版本、导出记录）
+/* ---------- 现场生成的配图：元数据在 studio_photos 集合，图片字节在 <数据目录>/studio-photos/ ---------- */
+const PHOTO_DIR = () => path.join(DATA_DIR, "studio-photos");
+const PHOTO_KEEP = 3; // 每张图文最多留 3 张生成图（当前用的 + 最近的），更早的连文件一起清理
+const PHOTO_MAX_BYTES = 12 * 1024 * 1024;
+const photoFile = (p) => path.join(PHOTO_DIR(), p.file);
+function dropPhotos(filter) {
+  for (const p of col("studio_photos").all(filter)) rmSync(photoFile(p), { force: true });
+  col("studio_photos").remove(filter);
+}
+const photoExists = (shopId, id) => Boolean(id && col("studio_photos").find((p) => p.id === id && p.shopId === shopId));
+/** 成品上记的配图引用（不含图片字节） */
+const photoRef = (p) => ({ id: p.id, mime: p.mime, w: p.w, h: p.h, bytes: p.bytes, model: p.model, size: p.size, prompt: p.prompt, at: p.at, by: p.by });
+
+// 重置：只恢复陶仙居的图文（文字、价格快照、版本、导出记录、现场生成的配图）
 registerReset("20", () => {
   col("studio").replace((r) => r.shopId === SHOP, studioSeed(seedMenu(), SHOP));
   col("studio_exports").remove((r) => r.shopId === SHOP);
+  dropPhotos((p) => p.shopId === SHOP);
 });
 
 /** 当前店主的一件成品；别家店铺的成品一律当作不存在 */
@@ -140,7 +163,20 @@ function cleanOptions(options, prev = {}) {
   return out;
 }
 
-const snapshot = (r) => ({ version: r.version, at: r.updatedAt, by: r.updatedBy, texts: r.texts, prices: r.prices, items: r.items, copy: r.copy, options: r.options, note: r.note || "" });
+const snapshot = (r) => ({ version: r.version, at: r.updatedAt, by: r.updatedBy, texts: r.texts, prices: r.prices, items: r.items, copy: r.copy, options: r.options, photo: r.photo || null, note: r.note || "" });
+
+/** 生成新版本（记历史快照） */
+function bump(row, owner, patch, note) {
+  return col("studio").update(row.id, (r) => ({
+    ...r,
+    ...patch,
+    version: r.version + 1,
+    note: String(note || "").slice(0, 60),
+    history: [snapshot(r), ...(r.history || [])].slice(0, HISTORY_MAX),
+    updatedAt: Date.now(),
+    updatedBy: owner.name,
+  }));
+}
 
 export default [
   // 全部成品（只返回当前店铺的）
@@ -205,19 +241,12 @@ export default [
           : `疑似包含个人信息（${[...new Set(hits.map((h) => h.kind))].join("、")}），门店物料不要写顾客信息。`;
         throw new HttpError(422, red.length ? "redline" : "pii", msg, { hits });
       }
-      const saved = col("studio").update(row.id, (r) => ({
-        ...r,
-        texts: merged.texts,
-        prices: next.prices ? { ...r.prices, ...next.prices } : r.prices,
-        items: merged.items,
-        copy: merged.copy,
-        options: next.options || r.options,
-        version: r.version + 1,
-        note: String(b.note || "").slice(0, 40),
-        history: [snapshot(r), ...(r.history || [])].slice(0, HISTORY_MAX),
-        updatedAt: Date.now(),
-        updatedBy: owner.name,
-      }));
+      const saved = bump(
+        row,
+        owner,
+        { texts: merged.texts, prices: next.prices ? { ...row.prices, ...next.prices } : row.prices, items: merged.items, copy: merged.copy, options: next.options || row.options },
+        b.note,
+      );
       publish("owner:" + owner.id, "studio.saved", { piece: saved.piece, version: saved.version });
       return { piece: publicRow(saved) };
     },
@@ -233,19 +262,10 @@ export default [
       const v = Number(b.version);
       const snap = (row.history || []).find((h) => h.version === v);
       if (!snap) throw new HttpError(404, "no_version", `没有第 ${v} 版。`);
-      const saved = col("studio").update(row.id, (r) => ({
-        ...r,
-        texts: snap.texts,
-        prices: snap.prices,
-        items: snap.items,
-        copy: snap.copy,
-        options: snap.options,
-        version: r.version + 1,
-        note: `恢复到第 ${v} 版`,
-        history: [snapshot(r), ...(r.history || [])].slice(0, HISTORY_MAX),
-        updatedAt: Date.now(),
-        updatedBy: owner.name,
-      }));
+      // 那一版用的生成配图如果已经被清理，就回到原稿底图，并在版本说明里写明
+      const photo = snap.photo && photoExists(owner.shopId, snap.photo.id) ? snap.photo : null;
+      const lost = Boolean(snap.photo && !photo);
+      const saved = bump(row, owner, { texts: snap.texts, prices: snap.prices, items: snap.items, copy: snap.copy, options: snap.options, photo }, `恢复到第 ${v} 版${lost ? "（那一版的生成配图已清理，用原稿底图）" : ""}`);
       return { piece: publicRow(saved) };
     },
   ],
@@ -279,8 +299,93 @@ export default [
     "GET",
     "/studio/sources",
     (c) => {
-      c.need();
-      return { gen: GEN, visuals: VISUALS, others: OTHERS, rules: RULES, pieces: PIECES };
+      const owner = c.need();
+      const photos = col("studio_photos")
+        .all((p) => p.shopId === owner.shopId)
+        .sort((a, b) => b.at - a.at)
+        .map((p) => ({ ...photoRef(p), piece: p.piece, inUse: col("studio").get(`${owner.shopId}:${p.piece}`)?.photo?.id === p.id }));
+      return { gen: GEN, visuals: VISUALS, others: OTHERS, rules: RULES, pieces: PIECES, photos };
+    },
+  ],
+
+  // 换上「小陶生成配图」：只接受本工具刚生成、签名和 AIGC 隐式标识都对得上的图片（来源说明才是真的）
+  [
+    "POST",
+    "/studio/piece/:id/photo",
+    async (c) => {
+      const { owner, row } = pieceOf(c, c.params.id);
+      if (row.kind !== "post") throw new HttpError(400, "not_post", "只有小红书图文可以换配图；海报和菜单继续用原稿底图。");
+      const b = await c.body();
+      if (b.baseVersion !== undefined && Number(b.baseVersion) !== row.version)
+        throw new HttpError(409, "conflict", `这张图文已经保存到第 ${row.version} 版（你在第 ${b.baseVersion} 版上修改），请刷新后再换配图。`, { version: row.version });
+      const im = b.image || {};
+      const m = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(String(im.dataUrl || ""));
+      if (!m) throw new HttpError(400, "bad_image", "配图要是 PNG 或 JPEG。");
+      const bytes = Buffer.from(m[2], "base64");
+      if (bytes.length > PHOTO_MAX_BYTES) throw new HttpError(413, "too_large", "配图太大。");
+      const info = imageInfo(bytes);
+      if (!info || info.mime !== m[1]) throw new HttpError(400, "bad_image", "配图文件格式不对。");
+      const produceId = String(im.produceId || "");
+      const model = String(im.model || "");
+      if (!new RegExp(`^TXJ20-${row.piece}-gen-\\d{14}-[0-9A-Z]{4}$`).test(produceId) || !model) throw new HttpError(400, "bad_image", "缺少生成编号或模型名。");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      if (String(im.sig || "") !== photoSig(loadConfig(), { produceId, sha256, model }))
+        throw new HttpError(400, "bad_sig", "这张图不是本工具刚刚用 SAIG 生成的，不能标成「SAIG 现场生成」。请重新生成。");
+      const aigc = await readImageAigc(bytes);
+      if (aigc?.Label !== "1" || aigc.ProduceID !== produceId) throw new HttpError(400, "no_aigc", "配图里没有读到 AIGC 隐式标识。");
+      if (photoExists(owner.shopId, produceId)) throw new HttpError(409, "dup_photo", "这张配图已经保存过了。");
+      mkdirSync(PHOTO_DIR(), { recursive: true });
+      const doc = {
+        id: produceId,
+        shopId: owner.shopId,
+        piece: row.piece,
+        file: `${owner.shopId}-${produceId}.${info.kind === "png" ? "png" : "jpg"}`,
+        mime: info.mime,
+        w: info.w,
+        h: info.h,
+        bytes: bytes.length,
+        sha256,
+        model,
+        size: String(im.size || GEN_SIZE).slice(0, 20),
+        prompt: String(im.prompt || "").slice(0, 800),
+        at: Number(im.at) || Date.now(),
+        by: owner.name,
+        aigc,
+      };
+      writeFileSync(photoFile(doc), bytes);
+      col("studio_photos").insert(doc);
+      const saved = bump(row, owner, { photo: photoRef(doc) }, `换上 SAIG ${model} 生成的配图`);
+      // 每张图文只留最近几张生成图；当前在用的、历史版本里刚用过的不删
+      const mine = col("studio_photos")
+        .all((p) => p.shopId === owner.shopId && p.piece === row.piece)
+        .sort((x, y) => y.at - x.at);
+      const keep = new Set([saved.photo?.id, ...mine.slice(0, PHOTO_KEEP).map((p) => p.id)]);
+      dropPhotos((p) => p.shopId === owner.shopId && p.piece === row.piece && !keep.has(p.id));
+      publish("owner:" + owner.id, "studio.saved", { piece: saved.piece, version: saved.version });
+      return { piece: publicRow(saved), photo: photoRef(doc), minWidth: MIN_GEN_W };
+    },
+  ],
+  // 改回原稿底图（预置图）：生成新版本，生成图保留在历史里，可以从版本记录恢复
+  [
+    "DELETE",
+    "/studio/piece/:id/photo",
+    (c) => {
+      const { owner, row } = pieceOf(c, c.params.id);
+      if (!row.photo) return { piece: publicRow(row) };
+      const saved = bump(row, owner, { photo: null }, "改回原稿底图（预置图）");
+      publish("owner:" + owner.id, "studio.saved", { piece: saved.piece, version: saved.version });
+      return { piece: publicRow(saved) };
+    },
+  ],
+  // 读取现场生成的配图（只给本店店主；图片里带 AIGC 隐式标识）
+  [
+    "GET",
+    "/studio/photo/:id",
+    (c) => {
+      const owner = c.need();
+      const p = col("studio_photos").find((x) => x.id === c.params.id && x.shopId === owner.shopId);
+      if (!p || !existsSync(photoFile(p))) throw new HttpError(404, "no_photo", "没有这张配图，或不属于当前店铺。");
+      return new Response(readFileSync(photoFile(p)), { status: 200, headers: { "content-type": p.mime, "cache-control": "private, max-age=86400", "x-aigc-produce-id": p.id } });
     },
   ],
 

@@ -40,8 +40,10 @@ export function loadConfig({ env = process.env, fresh = false } = {}) {
   // 供应商：默认 SAIG（OpenAI 兼容）。保留通用 LLM_* 变量，方便换成其他 OpenAI 兼容服务。
   let apiKey = get("SAIG_API_KEY") || get("LLM_API_KEY") || "";
   let keySource = apiKey ? (env.SAIG_API_KEY || env.LLM_API_KEY ? "env" : ".env") : "";
-  if (!apiKey && get("SAIG_KEYCHAIN") !== "off") {
-    apiKey = fromKeychain(get("SAIG_KEYCHAIN_ACCOUNT") || "qidu", get("SAIG_KEYCHAIN_SERVICE") || "SAIG-2026-Claude-Code");
+  // macOS 钥匙串：账户名和服务名都由环境变量给出，代码里不写任何个人账户名；两者缺一就不读钥匙串。
+  const kcAccount = get("SAIG_KEYCHAIN_ACCOUNT"), kcService = get("SAIG_KEYCHAIN_SERVICE");
+  if (!apiKey && get("SAIG_KEYCHAIN") !== "off" && kcAccount && kcService) {
+    apiKey = fromKeychain(kcAccount, kcService);
     if (apiKey) keySource = "keychain";
   }
   const model = get("SAIG_MODEL") || get("LLM_MODEL") || "qwen4-max";

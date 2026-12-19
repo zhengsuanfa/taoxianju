@@ -6,7 +6,9 @@ import { PRICE_LABEL, yuan, DISH_CROPS } from "./scene.js";
 
 const r1 = (v) => Math.round(v * 10) / 10;
 const PT = 72 / 25.4;
+// 素材来源表里的 9 张预置图（设计阶段生成）；另外允许本工具运行时由 SAIG 现场生成、带生成编号的配图
 const ALLOWED = new Set(["v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09"]);
+const allowed = (e) => ALLOWED.has(e.source) || (e.source === "saig" && e.gen?.model && (e.gen.id || e.gen.pending));
 
 /** 所有会印出来的文字：[[说明, 文字, 元素]] */
 export function printedTexts(doc) {
@@ -181,8 +183,14 @@ export function preflight(doc, row, menu, opts = {}) {
   add("aimeta", "AI 生成标识（隐式）", "pass", isPrint ? "导出 PDF 时写入文档信息 Subject / Keywords 与 XMP（TC260:AIGC）" : "导出 PNG 时写入 iTXt 元数据（AIGC：Label=1、ContentProducer、ProduceID）");
 
   // 10 素材来源
-  const foreign = imgs.filter((e) => !ALLOWED.has(e.source));
-  add("source", "素材来源", foreign.length ? "fail" : "pass", foreign.length ? "有不在素材来源表里的图片" : `${imgs.length} 张图${imgs.length > 1 ? "均" : ""}来自本仓库 AI 生成原稿（${[...new Set(imgs.map((e) => e.source))].join("、")}），无明星肖像与他人作品`, { block: foreign.length > 0 });
+  const foreign = imgs.filter((e) => !allowed(e));
+  const preset = [...new Set(imgs.filter((e) => ALLOWED.has(e.source)).map((e) => e.source))];
+  const gen = imgs.filter((e) => e.source === "saig" && allowed(e));
+  const parts = [
+    preset.length ? `预置图（设计阶段生成）${preset.join("、")}` : "",
+    ...gen.map((e) => `SAIG ${e.gen.model} 现场生成的配图${e.gen.pending ? "（候选，未保存）" : ""}（${e.gen.w}×${e.gen.h} px，只发文字提示词）`),
+  ].filter(Boolean);
+  add("source", "素材来源", foreign.length ? "fail" : "pass", foreign.length ? "有不在素材来源表里的图片" : `${imgs.length} 张图：${parts.join("；")}；都是 AI 生成，无明星肖像与他人作品`, { block: foreign.length > 0 });
 
   // 11 字体
   const fb = tx.filter((e) => e.font === "brush" && layoutText(e).fallback);

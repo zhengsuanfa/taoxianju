@@ -1,7 +1,8 @@
 // #18 语音记账：把店主的口述拆成账目。
-//   规则版本 parseRule(text, menu)：中文数字、单位、句式、菜名别名，确定性，可单测；
 //   模型版本 parseModel(text, menu)：SAIG 输出 JSON，服务端逐条校验（菜品存在、金额是原话里的数字、数量 × 菜单价）；
-//   crossCheck(rule, ai)：两种结果交叉核对，不一致的条目标黄让店主确认。
+//   规则版本 parseRule(text, menu)：中文数字、单位、句式、菜名别名，确定性，可单测；
+//   checkByRule(ai, rule)：模型为主、规则校验——账目用模型拆出的结果，规则逐笔核对金额、类别、数量，不一致的标黄让店主确认；
+//     模型出错、超时或未配置时，接口退回规则结果并标「规则」（见 server/routes/r18.mjs）。
 //   explainPrep(facts)：备料建议的通俗理由（模型写，数字必须都来自 facts，否则回到规则版本）。
 // 销售金额一律由代码按当前菜单价计算；模型只负责「听懂」，不决定金额。
 // 账本数据接口在 server/routes/r18.mjs（需要店主登录），这里不读写任何账目。
@@ -29,8 +30,8 @@ const MENU_FUZZY = { classic: ["炸酱面"] };
 
 /** 既可能是菜品、也可能是原料的词：按动作和单位判断 */
 const AMBIGUOUS = {
-  鱼籽: { menu: "yuzi", raw: "鱼籽" },
-  鱼子: { menu: "yuzi", raw: "鱼籽" },
+  鱼籽: { menu: "yuzi", raw: "鱼籽", addon: "roe" }, // addon：按勺 / 份说时是加料
+  鱼子: { menu: "yuzi", raw: "鱼籽", addon: "roe" },
   黄瓜: { menu: "cucumber", raw: "黄瓜" },
   鸡蛋: { menu: "egg", raw: "鸡蛋" },
   蛋: { menu: "egg", raw: "鸡蛋" },
@@ -442,7 +443,7 @@ export function parseRule(text, menu) {
       const saleLike = verb === "sale" || verb === "refund" || (!verb && SALE_UNITS.has(unitOf)) || markKinds.includes("income") || (!verb && !BULK_UNITS.has(unitOf) && ctxVerb === "sale");
       const buyLike = verb === "buy" || verb === "pay" || BULK_UNITS.has(unitOf) || markKinds.includes("spend");
       if (saleLike && !buyLike) {
-        const k = a.menu === "yuzi" && (unitOf === "勺" || unitOf === "份") && byKey.get("roe") ? "roe" : a.menu; // 鱼籽按勺 / 份说时是加料
+        const k = a.addon && (unitOf === "勺" || unitOf === "份") && byKey.get(a.addon) ? a.addon : a.menu; // 按勺 / 份说时是加料（词表里的 addon）
         menuItem = byKey.get(k) || null;
         type = type || "sale";
         if (!menuItem) rawName = a.raw;
@@ -577,7 +578,7 @@ export function parseRule(text, menu) {
 function menuLines(menu) {
   return menu
     .map((m) => {
-      const al = (MENU_ALIAS[menuKey(m)] || []).filter((w) => w !== m.name).slice(0, 4);
+      const al = (MENU_ALIAS[menuKey(m)] || []).filter((w) => w !== m.name).slice(0, 8);
       return `${m.id} · ${m.name} · ${fmt(m.price)} 元/${m.unit || "份"}${al.length ? "（也叫：" + al.join("、") + "）" : ""}`;
     })
     .join("\n");
@@ -595,7 +596,7 @@ const SYSTEM = `你是小面馆的记账助手。店主收工后口述当天的�
 3. sale / refund 的 amount：店主说了收了多少钱就填说的数，没说就填 null（程序按菜单价计算），不要自己乘。
 4. 说单价的（「三块五一斤买了十斤」）：unitPrice=3.5，qty=10，unit="斤"，amount 填 null（程序计算）。
 5. 不编造：原话里没有的数字和账目不要写；没说金额就填 null，并在 doubt 里写原因。
-6. 区分菜品和原料：鱼籽炸酱面 / 鱼籽面 / 鱼籽的 是菜品；按斤、公斤、箱、袋买进的鱼籽、黄瓜、鸡蛋是原料采购。拍黄瓜、卤蛋、酸梅汤是菜品。单说「经典」指经典炸酱面，「葱油」指葱油拌面。
+6. 区分菜品和原料：菜单里的菜名和它的别名（括号里「也叫」）是菜品；按斤、公斤、箱、袋等买进的东西（哪怕和某道菜同名的原料，如鱼籽、黄瓜、鸡蛋）是原料采购。
 7. 说的是昨天的账 dayOffset=-1，前天 -2，其余 0。
 8. 嗯、那个、然后之类的口头语忽略。
 输出格式：{"entries":[{"type":"sale|refund|purchase|expense","menuId":"菜单 id 或 null","item":"名称","qty":数字或null,"unit":"单位或空字符串","unitPrice":数字或null,"amount":数字或null,"dayOffset":0,"doubt":"没把握时写原因，否则空字符串"}]}
@@ -671,10 +672,10 @@ function validateAi(raw, menu, spoken) {
  * 模型版本。失败抛出 AiError（调用方回到规则版本）。
  * @returns {Promise<{entries, source:"ai", model, ms}>}
  */
-export async function parseModel(text, menu, { signal, shopName = "陶仙居鱼籽炸酱面", timeoutMs = 25000 } = {}) {
+export async function parseModel(text, menu, { signal, shopName = "", timeoutMs = 25000 } = {}) {
   const r = await chat({
     system: SYSTEM,
-    user: `店铺：${shopName}\n菜单（id · 名称 · 价格/单位）：\n${menuLines(menu)}\n\n店主口述：「${String(text).slice(0, 600)}」`,
+    user: `${shopName ? "店铺：" + shopName + "\n" : ""}菜单（id · 名称 · 价格/单位）：\n${menuLines(menu)}\n\n店主口述：「${String(text).slice(0, 600)}」`,
     json: true,
     temperature: 0,
     maxTokens: 1600,
@@ -688,49 +689,62 @@ export async function parseModel(text, menu, { signal, shopName = "陶仙居鱼�
 }
 
 /* ------------------------------------------------------------------ */
-/* 交叉核对                                                            */
+/* 模型为主、规则校验                                                   */
 /* ------------------------------------------------------------------ */
-const ekey = (e) => e.type + "|" + (e.menuId || e.canon || canon(e.item));
+const what = (e) => e.menuId || e.canon || canon(e.item);
+const ekey = (e) => e.type + "|" + what(e);
 const same = (a, b) => a != null && b != null && Math.abs(a - b) < 0.001;
 const TYPE_NAME = { sale: "销售", refund: "退单", purchase: "采购", expense: "其他支出" };
 const brief = (e) => `${TYPE_NAME[e.type] || ""} ${e.item || "?"} ${e.qty != null ? fmt(e.qty) + (e.unit || "") + " " : ""}¥${e.amount != null ? fmt(e.amount) : "?"}`;
+const isSale = (e) => e.type === "sale" || e.type === "refund";
+
+/** 模型的一笔和规则的一笔：哪些地方不一致（类别、项目、金额、数量） */
+export function ruleDiff(a, r) {
+  const out = [];
+  if (a.type !== r.type) out.push("类别");
+  if (what(a) !== what(r)) out.push(isSale(a) && isSale(r) ? "菜品" : "项目");
+  if ((a.amount != null || r.amount != null) && !same(a.amount, r.amount)) out.push("金额");
+  if (a.qty != null && r.qty != null && !same(a.qty, r.qty)) out.push("数量");
+  return out;
+}
 
 /**
- * 规则结果为主、模型结果核对：
- *  - 一致 → check: "agree"
- *  - 规则有把握、模型不同 → 保留规则结果，标黄写出模型的理解
- *  - 规则没把握、模型通过校验 → 采用模型结果，标黄请店主核对
- *  - 只有一边识别到 → 保留并标黄
+ * 模型为主、规则校验：账目用模型拆出的结果（已经过 validateAi 的服务端校验），规则版本逐笔核对。
+ *  - 规则找到对应的一笔且类别、项目、金额、数量都一致 → check: "agree"
+ *  - 有不一致 → 仍用模型的这一笔，标黄写出哪里不一致、规则怎么理解（check: "differ"）
+ *  - 规则没有对应的一笔 → 仍用模型的这一笔，标黄（check: "ai-only"）
+ *  - 规则听到了、模型没拆出来 → 附在后面、标黄，店主确认或删除（check: "rule-only"）
+ * @param {object[]} ai 模型条目（主）
+ * @param {object[]} rule 规则条目（校验）
  */
-export function crossCheck(rule, ai) {
+export function checkByRule(ai, rule) {
   const used = new Set();
   const out = [];
-  for (const r of rule) {
-    // 配对：同一笔 → 同类型同金额 → 同为销售且数量相同（菜品理解不同）→ 金额相同（类型理解不同）→ 名称相同
-    const isSale = (e) => e.type === "sale" || e.type === "refund";
+  for (const a of ai) {
+    // 配对：同一笔同金额 → 同一笔 → 同类型同金额 → 同为销售且数量相同（菜品理解不同）→ 金额相同（类型理解不同）→ 名称相同
     const tries = [
-      (a) => ekey(a) === ekey(r),
-      (a) => a.type === r.type && same(a.amount, r.amount),
-      (a) => isSale(a) && isSale(r) && a.qty != null && same(a.qty, r.qty),
-      (a) => a.amount != null && same(a.amount, r.amount),
-      (a) => canon(a.item) === canon(r.item),
+      (r) => ekey(r) === ekey(a) && same(r.amount, a.amount),
+      (r) => ekey(r) === ekey(a),
+      (r) => r.type === a.type && same(r.amount, a.amount),
+      (r) => isSale(r) && isSale(a) && r.qty != null && same(r.qty, a.qty),
+      (r) => r.amount != null && same(r.amount, a.amount),
+      (r) => canon(r.item) === canon(a.item),
     ];
     let j = -1;
-    for (const ok of tries) if (j < 0) j = ai.findIndex((a, k) => !used.has(k) && ok(a));
+    for (const ok of tries) if (j < 0) j = rule.findIndex((r, k) => !used.has(k) && ok(r));
     if (j < 0) {
-      out.push({ ...r, check: "rule-only", flags: [...r.flags, { level: "warn", text: "模型没有识别到这一笔，请核对" }], needsConfirm: true });
+      out.push({ ...a, check: "ai-only", flags: [...a.flags, { level: "warn", text: "规则校验没找到对应的一笔，请核对" }], needsConfirm: true });
       continue;
     }
     used.add(j);
-    const a = ai[j];
-    const agree = ekey(a) === ekey(r) && same(a.amount, r.amount) && (r.qty == null || a.qty == null || same(a.qty, r.qty));
-    if (agree) out.push({ ...r, check: "agree" });
-    else if (!r.needsConfirm) out.push({ ...r, check: "differ", flags: [...r.flags, { level: "warn", text: `模型理解为「${brief(a)}」，和规则结果不同，请核对` }], needsConfirm: true });
-    else if (!a.needsConfirm) out.push({ ...a, span: r.span, check: "ai", flags: [...a.flags, { level: "warn", text: `规则没把握（${r.flags.find((f) => f.level === "warn")?.text || ""}），采用模型结果，请核对` }], needsConfirm: true });
-    else out.push({ ...r, check: "differ", flags: [...r.flags, { level: "warn", text: `模型理解为「${brief(a)}」，两边都没把握，请核对` }], needsConfirm: true });
+    const r = rule[j];
+    const diff = ruleDiff(a, r);
+    const span = a.span || r.span;
+    if (!diff.length) out.push({ ...a, span, check: "agree", flags: [...a.flags, { level: "info", text: "规则校验一致" }] });
+    else out.push({ ...a, span, check: "differ", diff, flags: [...a.flags, { level: "warn", text: `规则校验：${diff.join("、")}不一致（规则理解为「${brief(r)}」），请核对` }], needsConfirm: true });
   }
-  ai.forEach((a, k) => {
-    if (!used.has(k)) out.push({ ...a, check: "ai-only", flags: [...a.flags, { level: "warn", text: "只有模型识别到这一笔，请核对" }], needsConfirm: true });
+  rule.forEach((r, k) => {
+    if (!used.has(k)) out.push({ ...r, check: "rule-only", flags: [...r.flags, { level: "warn", text: "模型没有拆出这一笔，规则校验听到了，请核对；不需要就删除" }], needsConfirm: true });
   });
   return out;
 }
@@ -763,17 +777,28 @@ export function judge(expected, actual, menu) {
 /* ------------------------------------------------------------------ */
 const md = (d) => `${+d.slice(5, 7)}月${+d.slice(8, 10)}日`;
 
+/** 天气这一句：说清天气从哪来（实时预报 / 店主设定 / 没取到） */
+function weatherLine(f) {
+  const w = f.weather;
+  const wet = /雨|雪/.test(w.label);
+  if (w.source === "default") return `${w.sourceText || "天气没取到，按平常客流"}算，不调整。`;
+  const where = w.source === "live" ? `明天实时预报${w.label}` : `${w.fallback ? "天气获取失败，" : ""}按店主设定的${w.label}算`;
+  return f.factor === 1 ? `${where}，按平常客流算，不调整。` : `${where}，${wet ? "雨雪天" : "天气"}系数 ${fmt(f.factor)}（店主预设，可改）。`;
+}
+
 /** 规则版本的通俗理由 */
 export function ruleReason(f) {
   const top = f.dishes[0];
-  const roe = f.items.find((i) => i.key === "roe");
   const wet = /雨|雪/.test(f.weather.label);
-  const parts = [];
-  if (f.factor === 1) parts.push(`明天${f.weather.label}，按平常客流算，不调整。`);
-  else if (f.weather.source === "live") parts.push(`明天实时预报${f.weather.label}，${wet ? "雨天" : "天气"}系数 ${fmt(f.factor)} 由店主预设。`);
-  else parts.push(`${wet ? "雨天" : "天气"}系数由店主预设。`);
+  const parts = [weatherLine(f)];
   if (f.adjusted) parts.push(`店主把计划改成 ${f.plan} 碗，备料按 ${f.plan} 碗算。`);
-  if (top) parts.push(`${top.name.replace("炸酱面", "面")}近 7 天卖出 ${top.week} 碗，按相同比例折算，明天约需 ${top.plan} 份${roe && top.key === "yuzi" ? "鱼籽" : top.name}。`);
+  if (top) parts.push(`${top.name}近 7 天卖出 ${top.week} 碗，按相同比例折算，明天约 ${top.plan} 碗。`);
+  // 只用在部分面上的原料：按那几款面的碗数折算
+  const part = f.items.find((i) => Array.isArray(i.scope) && i.scope.length);
+  if (part) {
+    const names = f.dishes.filter((d) => part.scope.includes(d.menuId)).map((d) => d.name).join("、");
+    if (names) parts.push(`${part.name}只用在${names}上，按 ${part.bowls} 碗备 ${part.display}。`);
+  }
   if (wet && f.factor < 1 && f.history?.wetDays && f.history?.dryDays && f.history.wetAvg < f.history.dryAvg)
     parts.push(`近 30 天里 ${f.history.wetDays} 个雨雪天平均卖 ${f.history.wetAvg} 碗，比其他日子的 ${f.history.dryAvg} 碗少。`);
   return parts.join("");
@@ -810,7 +835,7 @@ export async function explainPrep(f, { signal } = {}) {
   try {
     const r = await chat({
       system:
-        "你是面馆的备料助手。根据给出的数据，用 2 到 3 句大白话告诉店主：明天为什么建议备这么多碗（近 7 天的量、天气怎么影响、雨天参考的历史数据），以及只用在部分面上的原料（例如鱼籽只用在鱼籽炸酱面）怎么按菜品折算。备料单表格店主已经看到，不要逐项复述每种原料。只能使用数据里出现的数字，用阿拉伯数字书写，不要编新数字，不要承诺销量，不要写广告用语，不要用列表和 Markdown，总字数 90 字以内。",
+        "你是面馆的备料助手。根据给出的数据，用 2 到 3 句大白话告诉店主：明天为什么建议备这么多碗（近 7 天的量、天气怎么影响、雨天参考的历史数据），以及只用在部分面上的原料怎么按那几款面的碗数折算。备料单表格店主已经看到，不要逐项复述每种原料。只能使用数据里出现的数字，用阿拉伯数字书写，不要编新数字，不要承诺销量，不要写广告用语，不要用列表和 Markdown，总字数 90 字以内。",
       user:
         "数据（JSON）：" +
         JSON.stringify({

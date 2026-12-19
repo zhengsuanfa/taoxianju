@@ -6,7 +6,8 @@
 //   GET  /reviews/accuracy                    分类准确率：50 条样本 + 20 条留出集，规则 / 模型 / 最终，混淆矩阵
 //   GET  /reviews/export.csv                  导出登记表（评价已打码）
 //   GET  /reviews/:id                         详情（含草稿、回复、处理记录）
-//   POST /reviews/:id/draft                   生成回复草稿（tone、hint）；模型优先，规则兜底；拒绝「写评价 / 刷好评」
+//   POST /reviews/:id/draft                   生成回复草稿 + 小陶建议（tone、hint）；模型优先，规则兜底；拒绝「写评价 / 刷好评」。
+//                                             auto:true 是页面打开一条还没有草稿的待回复评价时自动发起的：已有草稿直接返回，同一条正在起草就等那一次，不重复调用模型
 //   PUT  /reviews/:id/draft                   店主修改草稿
 //   POST /reviews/:id/preview                 发送前检查 + 签发一次性确认码（绑定店主、评价、草稿内容哈希，5 分钟有效）
 //   POST /reviews/:id/confirm                 凭确认码模拟发送，生成模拟回执
@@ -33,13 +34,14 @@ seeder("reviews", () => sampleRows("txj", "u1"));
 seeder("review_confirms", () => []);
 seeder("review_evals", () => []);
 
-// 重置本题：50 条样本回到初始状态（R050 待回复、R046 已回复……），清掉模拟收到的评价和未用的确认码；模型的准确率记录保留
+// 重置本题：50 条样本回到初始状态（4 条待回复、都没有预置草稿；46 条带规则模板生成的示例回复），清掉模拟收到的评价和未用的确认码；模型的准确率记录保留
 registerReset("19", () => {
   R().replace(() => true, sampleRows("txj", "u1"));
   CONF().replace(() => true, []);
 });
 
 const G = (globalThis.__txj19 ||= { jobs: new Map() });
+G.drafting ||= new Map(); // 评价 id → 正在进行的起草（Promise），用来合并重复的自动起草
 const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
 const ymd = (ts) => dateOf(ts).replace(/-/g, "");
 
@@ -99,11 +101,29 @@ function pub(r, full = false) {
     alertedAt: alerted?.at || null,
     alertMs: alerted && !alerted.seed ? alerted.ms ?? null : null,
     hasDraft: Boolean(r.draft?.text),
+    drafting: G.drafting.has(r.id),
     sentAt: r.reply?.sentAt || null,
+    // 已回复的来源：template = 模拟样本自带的示例回复（规则模板生成，不是模型现场起草）
+    replySource: r.reply?.source || null,
+    replySeeded: Boolean(r.reply?.seeded),
   };
-  if (full) Object.assign(o, { draft: r.draft || null, reply: r.reply || null, log: r.log || [], suggestion: suggestion(r) });
+  if (full) Object.assign(o, { draft: r.draft || null, reply: r.reply || null, log: r.log || [], suggestion: adviceOf(r) });
   return o;
 }
+
+/**
+ * 「小陶建议」：起草时模型一并给出的处理建议（source:"ai"，带模型名）；
+ * 没有模型建议时（模型不可用 / 出错 / 没给出可用建议 / 还没起草）用规则查表，标「规则提示」并写原因。
+ */
+function adviceOf(r) {
+  const a = r.draft?.advice;
+  if (a?.text) return { text: a.text, source: "ai", model: a.model || null, ms: a.ms ?? null };
+  const error = r.draft ? r.draft.adviceError || (r.draft.source === "owner" ? "草稿是店主手写的，没有模型建议" : null) : r.status === "pending" ? "还没有起草" : null;
+  return { text: suggestion(r), source: "rule", label: "规则提示", error };
+}
+
+/** 错误原因后面接「，已改用规则版本」时去掉原因末尾的句号 */
+const why = (e) => String(e?.message || e || "模型暂不可用").replace(/[。.\s]+$/, "");
 
 function pushLog(id, entry) {
   return R().update(id, (r) => ({ ...r, log: [...(r.log || []), { at: Date.now(), ...entry }] }));
@@ -185,6 +205,50 @@ async function runAiClassify(owner, nos, { withHoldout = false } = {}) {
     }
   })();
   return jobState(shopId);
+}
+
+/* ---------------- 起草（模型优先，规则兜底） ---------------- */
+/**
+ * 起草一条回复，并在同一次模型调用里拿到「小陶建议」；结果写进这条评价的 draft。
+ * 不跟随请求的取消信号：店主起草中途离开页面，这次起草照样完成并保存，回来就能看到，不会因为「请求已取消」落成规则草稿。
+ */
+async function generateDraft(me, row, { tone, hint, current, engine, again, auto }) {
+  const others = othersOf(me.shopId, row.no);
+  let text = "", source = "rule", model = null, ms = null, error = null, fixes = [];
+  let advice = null, adviceError = null;
+  if (engine !== "rule" && aiReady()) {
+    try {
+      const r = await draftAI(view(row), { tone, hint, current, others });
+      if (r.refuse) {
+        // 只有店主写了补充要求（或带着现有草稿重写）时，模型拒绝才算拒绝；自动起草时模型无故拒绝按失败处理，改用规则版本
+        if (hint || current) {
+          pushLog(row.id, { t: "refused", note: "模型拒绝：" + r.reason });
+          throw new HttpError(422, "refuse_fake_review", REFUSE_MESSAGE, { matched: r.reason });
+        }
+        error = "模型没有起草（" + why(r.reason) + "），已改用规则版本";
+        adviceError = error;
+      } else {
+        if (r.advice) advice = { text: r.advice, source: "ai", model: r.model, ms: r.ms };
+        else adviceError = "模型没有给出可用的处理建议";
+        const ck = checkReply(r.text, { review: view(row), others });
+        const similar = ck.warnings.find((w) => w.kind === "similar" || w.kind === "cliche");
+        if (!ck.ok) error = "模型草稿没通过检查（" + ck.blocking.map((x) => x.label).join("、") + "），已改用规则版本";
+        else if (similar) error = "模型草稿" + similar.label + "，已改用规则版本";
+        else (text = r.text), (source = "ai"), (model = r.model), (ms = r.ms), (fixes = r.fixes || []);
+      }
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      error = why(e) + "，已改用规则版本";
+      adviceError = error;
+    }
+  } else if (engine !== "rule") error = adviceError = aiReason();
+  else adviceError = "店主选择了规则版本";
+  if (!text) text = draftRule(view(row), { tone, others, salt: again ? (row.draftCount || 0) + 1 : 0 });
+  const check = checkReply(text, { review: view(row), others });
+  const draft = { text, tone, source, model, ms, error, fixes, advice, adviceError, at: Date.now(), edited: false, hint: hint || null, auto: Boolean(auto) };
+  const next = R().update(row.id, (o) => ({ ...o, draft, draftCount: (o.draftCount || 0) + 1, log: [...o.log, { t: "drafted", at: draft.at, source, model, tone, auto: Boolean(auto) }] }));
+  CONF().remove((t) => t.reviewId === row.id);
+  return { draft, check, suggestion: adviceOf(next || { ...row, draft }) };
 }
 
 /* ---------------- 导入解析 ---------------- */
@@ -288,19 +352,25 @@ function accuracy(owner) {
 }
 
 /* ---------------- CSV ---------------- */
+/** 回复来源：示例回复（规则模板）/ SAIG 模型（模型名取当时接口返回）/ 规则版本 / 店主手写；店主改过的加注 */
+function replySource(rp) {
+  if (!rp) return "";
+  const base = rp.seeded || rp.source === "template" ? "示例回复（规则模板）" : rp.source === "ai" ? "SAIG 模型" + (rp.model ? " " + rp.model : "") : rp.source === "owner" ? "店主手写" : "规则版本";
+  return base + (rp.edited ? "，店主修改过" : "");
+}
 const csvCell = (v) => {
   const s = v == null ? "" : String(v);
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
 const STATUS = { pending: "待回复", replied: "已回复（模拟发送）" };
 function toCsv(rows) {
-  const head = ["编号", "平台", "星级", "时间", "评价内容（已打码）", "隐去的个人信息", "真值（人工标注）", "分类", "分类来源", "问题标签", "分类依据", "状态", "回复内容", "模拟回执号", "店主确认时间", "是否模拟样本"];
+  const head = ["编号", "平台", "星级", "时间", "评价内容（已打码）", "隐去的个人信息", "真值（人工标注）", "分类", "分类来源", "问题标签", "分类依据", "状态", "回复内容", "回复来源", "模拟回执号", "店主确认时间", "是否模拟样本"];
   const lines = [head.join(",")];
   for (const r of rows) {
     lines.push(
       [
         r.no, r.platform, r.stars ?? "", `${dateOf(r.at)} ${timeOf(r.at)}`, r.text, (r.pii || []).join("、"), r.truth ? LABELS[r.truth] : "", LABELS[r.label],
-        r.labelSource === "ai" ? "模型 " + (r.labelModel || "") : "规则", (r.tags || []).join("、"), r.reason || "", STATUS[r.status] || r.status, r.reply?.text || "",
+        r.labelSource === "ai" ? "模型 " + (r.labelModel || "") : "规则", (r.tags || []).join("、"), r.reason || "", STATUS[r.status] || r.status, r.reply?.text || "", replySource(r.reply),
         r.reply?.receiptNo || "", r.reply?.confirmedAt ? `${dateOf(r.reply.confirmedAt)} ${timeOf(r.reply.confirmedAt)}` : "", r.sample ? "是" : "否",
       ]
         .map(csvCell)
@@ -460,43 +530,35 @@ export default [
     "/reviews/:id/draft",
     async (c) => {
       const me = c.need();
-      const row = getRow(me, c.params.id);
-      if (row.status === "replied") throw new HttpError(409, "already_replied", "这条评价已经回复过了。");
+      const first = getRow(me, c.params.id);
+      if (first.status === "replied") throw new HttpError(409, "already_replied", "这条评价已经回复过了。");
       const b = await c.body();
+      // 读完请求体再取一次最新状态：并发的另一次起草可能刚刚写完草稿
+      const row = R().get(first.id) || first;
+      if (row.status === "replied") throw new HttpError(409, "already_replied", "这条评价已经回复过了。");
+      const auto = b.auto === true;
+      // 自动起草：已有草稿就不再调用模型；同一条正在起草（另一个页面或刚才那次请求）就等那一次的结果
+      if (auto) {
+        if (row.draft?.text) return { draft: row.draft, check: checkReply(row.draft.text, { review: view(row), others: othersOf(me.shopId, row.no) }), suggestion: adviceOf(row), reused: true };
+        const running = G.drafting.get(row.id);
+        if (running) return { ...(await running), reused: true };
+      }
       const tone = TONES[b.tone] ? b.tone : "natural";
-      const hint = String(b.hint || "").slice(0, 200);
-      const current = String(b.current || "").slice(0, 300);
+      const hint = auto ? "" : String(b.hint || "").slice(0, 200);
+      const current = auto ? "" : String(b.current || "").slice(0, 300);
       // 红线：不生成评价、不刷好评、不冒充顾客
       const intent = fakeReviewIntent(hint, current);
       if (intent) {
         pushLog(row.id, { t: "refused", note: "拒绝生成评价：" + intent });
         throw new HttpError(422, "refuse_fake_review", REFUSE_MESSAGE, { matched: intent });
       }
-      const others = othersOf(me.shopId, row.no);
-      let text = "", source = "rule", model = null, ms = null, error = null, fixes = [];
-      if (b.engine !== "rule" && aiReady()) {
-        try {
-          const r = await draftAI(view(row), { tone, hint, current, others, signal: c.signal });
-          if (r.refuse) {
-            pushLog(row.id, { t: "refused", note: "模型拒绝：" + r.reason });
-            throw new HttpError(422, "refuse_fake_review", REFUSE_MESSAGE, { matched: r.reason });
-          }
-          const ck = checkReply(r.text, { review: view(row), others });
-          const similar = ck.warnings.find((w) => w.kind === "similar" || w.kind === "cliche");
-          if (!ck.ok) error = "模型草稿没通过检查（" + ck.blocking.map((x) => x.label).join("、") + "），已改用规则版本";
-          else if (similar) error = "模型草稿" + similar.label + "，已改用规则版本";
-          else (text = r.text), (source = "ai"), (model = r.model), (ms = r.ms), (fixes = r.fixes || []);
-        } catch (e) {
-          if (e instanceof HttpError) throw e;
-          error = (e.message || "模型暂不可用") + "，已改用规则版本";
-        }
-      } else if (b.engine !== "rule") error = aiReason();
-      if (!text) text = draftRule(view(row), { tone, others, salt: b.again ? (row.draftCount || 0) + 1 : 0 });
-      const check = checkReply(text, { review: view(row), others });
-      const draft = { text, tone, source, model, ms, error, fixes, at: Date.now(), edited: false, hint: hint || null };
-      R().update(row.id, (o) => ({ ...o, draft, draftCount: (o.draftCount || 0) + 1, log: [...o.log, { t: "drafted", at: draft.at, source, model, tone }] }));
-      CONF().remove((t) => t.reviewId === row.id);
-      return { draft, check };
+      const job = generateDraft(me, row, { tone, hint, current, engine: b.engine, again: Boolean(b.again), auto });
+      G.drafting.set(row.id, job);
+      try {
+        return await job;
+      } finally {
+        if (G.drafting.get(row.id) === job) G.drafting.delete(row.id);
+      }
     },
   ],
 

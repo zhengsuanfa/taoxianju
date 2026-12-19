@@ -263,6 +263,7 @@ function Row({ r, flash }) {
           {when(r.at)}
           {r.tags.length ? " · " + r.tags.slice(0, 3).join("、") : ""}
           {r.sample ? " · 模拟样本" : r.source === "manual" ? " · 手动输入（模拟）" : r.source === "paste" ? " · 粘贴导入" : " · 模拟新评价"}
+          {r.replySeeded ? " · 示例回复（规则模板）" : ""}
         </small>
       </span>
       <span className="r19-cls" role="cell">

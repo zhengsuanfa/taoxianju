@@ -2,6 +2,7 @@
 ._*
 .env
 .env.*
+!.env.example
 *.local
 *.zip
 

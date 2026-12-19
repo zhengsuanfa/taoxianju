@@ -22,7 +22,7 @@ export const C = {
   line: "#E2D1BA",
 };
 
-/** AI 视觉原稿（public/art/visual） */
+/** 预置图：设计阶段用 ImageGen 生成、随仓库收录的 AI 视觉原稿（public/art/visual）。运行时不调用生图。 */
 export const VIS = {
   v01: { src: "art/visual/v01.jpg", w: 1055, h: 1491 },
   v02: { src: "art/visual/v02.jpg", w: 1055, h: 1491 },
@@ -260,7 +260,7 @@ export function aiMark(trim, corner = "br", margin, minRatio = 0.05) {
   };
 }
 
-/** 图像元素（AI 原稿的一块裁切）。box 在文档单位里，crop 在原图像素里；scale 以中心缩放 */
+/** 图像元素（预置图的一块裁切）。box 在文档单位里，crop 在原图像素里；scale 以中心缩放 */
 function img(visual, crop, x, y, w, h, extra = {}) {
   const v = VIS[visual];
   const s = extra.scale || 1;
@@ -447,6 +447,44 @@ const POST = {
   post6: { v: "v09", crop: { x: 0, y: 440, w: 1086, h: 905 }, band: [0, 580], bandFill: "#EEF3FA", fade: { t: 90 } },
 };
 
+/** 小红书图文里图片框的位置与宽高比（生图任务据此写构图提示、判断像素够不够） */
+export function photoBox(piece) {
+  const L = POST[piece];
+  return L ? { anchor: L.top ? "top" : "bottom", aspect: L.crop.w / L.crop.h } : null;
+}
+
+/** 现场生成配图的地址：编辑器里还没保存的候选图用本地 blob 地址，保存后从店主后台读（只给本店） */
+export const photoUrl = (p) => p.src || "api/app/studio/photo/" + encodeURIComponent(p.id);
+
+/**
+ * 现场生成的配图（SAIG 生图，竖版约 1140×1472）放进图片框：按图片框宽高比裁切（宽度占满，图片框在上方时取原图上部、
+ * 在下方时取原图下部），再按 1080 宽缩放；导出时与预置图走同一条管线，成品仍是 1080 × 1440。
+ */
+function genImg(ph, L, y, w, h) {
+  const aspect = w / h;
+  let cw = ph.w, ch = ph.w / aspect;
+  if (ch > ph.h) (ch = ph.h), (cw = ph.h * aspect);
+  const crop = { x: (ph.w - cw) / 2, y: L.top ? 0 : ph.h - ch, w: cw, h: ch };
+  return {
+    type: "image",
+    layer: "image",
+    ai: true,
+    source: "saig",
+    gen: { id: ph.id, model: ph.model, w: ph.w, h: ph.h, size: ph.size, at: ph.at, pending: Boolean(ph.src) },
+    src: photoUrl(ph),
+    srcW: ph.w,
+    srcH: ph.h,
+    crop,
+    x: 0,
+    y,
+    w,
+    h,
+    id: "photo",
+    label: `AI 图像（SAIG ${ph.model} 现场生成）`,
+    fade: L.fade,
+  };
+}
+
 function post(row, ctx) {
   const id = row.piece, t = row.texts, pr = row.prices || {}, o = row.options || {};
   const S = SPECS.post, W = S.trim.w, H = S.trim.h;
@@ -457,7 +495,9 @@ function post(row, ctx) {
   const els = [];
   els.push({ type: "rect", layer: "bg", id: "bg", x: 0, y: 0, w: W, h: H, fill: L.bandFill, label: "底色" });
   els.push({ type: "rect", layer: "bg", x: 0, y: L.band[0], w: W, h: L.band[1] - L.band[0], fill: L.bandFill, label: "文字底栏" });
-  els.push(img(L.v, L.crop, 0, iy, W, ih, { id: "photo", label: "AI 图像", fade: L.fade }));
+  const ph = row.photo;
+  if (ph && ph.w > 0 && ph.h > 0 && (ph.id || ph.src)) els.push(genImg(ph, L, iy, W, ih));
+  else els.push(img(L.v, L.crop, 0, iy, W, ih, { id: "photo", label: "AI 图像（预置图）", fade: L.fade }));
   const dark = L.bandFill === C.navy;
   const ink = dark ? C.cream : C.cobalt;
   if (id === "post1") {

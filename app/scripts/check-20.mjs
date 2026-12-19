@@ -1,6 +1,9 @@
 // #20 门店海报和图文 · 端到端自检（真实浏览器）。
 //   BASE=http://127.0.0.1:5181/ node scripts/check-20.mjs
 //   MENU_LIVE=1 时额外在「菜单管理」真改一次价（测改价后印前检查不刷新即时提示，结束时改回原价）。
+//   真实模型：「小陶写文案」（studio.print）要求返回 source=ai；「小陶生成配图」（studio.image）SAIG 生图可用时核对图片、
+//   隐式标识和界面来源，不可用时核对降级（标「原稿」、继续用原稿底图）并打印原因；REQUIRE_IMAGE=1 时生图不可用算失败。
+//   生图较慢，整个脚本可能超过 5 分钟。
 // 对应验收：海报和菜单能直接印（尺寸、出血、TrimBox、分辨率、文字转曲、价格一致、可交印）、
 //          图文能直接发（6 张 1080×1440 + 文案 + 复制）、AI 标识齐全（显式 + 隐式读回）、
 //          红线拦截（极限词 / 功效）、价格同步、跨店隔离、1440×900 / 1280×800 布局、说明文件齐全。
@@ -10,6 +13,8 @@ import JSZip from "jszip";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { scanRedline } from "../server/guard.mjs";
+import { checkPrint, priceProblems } from "../server/tasks/t20.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:5181/").replace(/\/?$/, "/");
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,6 +49,20 @@ async function readPdf(buf) {
   const m = /<TC260:AIGC>([\s\S]*?)<\/TC260:AIGC>/.exec(xmp);
   const aigc = m ? JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")) : null;
   return { media: box(pg.getMediaBox()), bleed: box(pg.getBleedBox()), trim: box(pg.getTrimBox()), fonts: fonts ? fonts.entries?.().length ?? 1 : 0, imgs, aigc, subject: pdf.getSubject() || "", pages: pdf.getPageCount() };
+}
+
+/** 读 JPEG：APP1 XMP 里的 AIGC */
+function readJpegAigc(buf) {
+  let p = 2;
+  while (p + 4 < buf.length && buf[p] === 0xff) {
+    const m = buf[p + 1], len = buf.readUInt16BE(p + 2);
+    if (m === 0xda) break;
+    const t = buf.toString("utf8", p + 4, p + 2 + len);
+    const x = /<TC260:AIGC>([\s\S]*?)<\/TC260:AIGC>/.exec(t);
+    if (x) return JSON.parse(x[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    p += 2 + len;
+  }
+  return null;
 }
 
 /** 读 PNG：尺寸与 iTXt 里的 AIGC */
@@ -236,9 +255,97 @@ try {
   const okRows = await page.locator(".s20-atable tbody tr .s20-st.ok").count();
   ok("一键自检：9 件成品显式 + 隐式标识全部通过", okRows === 18, `${okRows}/18`);
   const srcCards = await page.locator(".s20-src__i").count();
-  ok("素材来源表：9 张 AI 原稿（提示词、日期、用途）+ 字体与矢量图形", srcCards === 9 && (await page.locator(".s20-atable--o tbody tr").count()) >= 4);
+  ok("素材来源表：9 张预置图（设计阶段生成：提示词、日期、用途）+ 字体与矢量图形", srcCards === 9 && (await page.locator(".s20-atable--o tbody tr").count()) >= 4);
   const csv = await saveDownload(page, () => page.getByRole("button", { name: "CSV" }).click());
   ok("素材来源表可导出 CSV", csv.buf.toString("utf8").split("\r\n").length >= 14, csv.name);
+
+  /* 7b. 小陶写文案（真实模型）：海报 B → 结果作为新版本草稿放进编辑器（未保存）→ 店主确认保存 → 印前检查 */
+  await page.goto(BASE + "#/w/studio/print/posterB");
+  await page.waitForSelector(".s20-verdict", { timeout: 30000 });
+  await page.getByRole("tab", { name: /文字/ }).click();
+  const srcLine = await page.locator(".s20-src-line").innerText();
+  ok("印刷品文字标「原稿 · 预置文案」（中性标注，不挂 AI 徽标）", /原稿/.test(srcLine) && /预置文案/.test(srcLine) && (await page.locator(".s20-fields .ai-badge").count()) === 0, srcLine.replace(/\s+/g, " "));
+  const t1 = Date.now();
+  const [printRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/ai/task/studio.print"), { timeout: 150000 }),
+    page.getByRole("button", { name: "小陶写文案" }).click(),
+  ]);
+  const pj = await printRes.json();
+  if (pj.source === "ai") {
+    const problems = checkPrint("posterB", { texts: pj.texts, items: pj.items }, menu).problems;
+    const all = [...Object.values(pj.texts), ...(pj.items || []).map((x) => x.desc)].join("\n");
+    ok(
+      "小陶写文案：真实模型返回 source=ai，价格与菜单一致、没有极限词、字数在版面上限内",
+      problems.length === 0 && scanRedline(all).length === 0 && priceProblems(all, menu).length === 0,
+      `${pj.model} · ${((Date.now() - t1) / 1000).toFixed(1)} 秒 · 第 ${pj.attempts} 次通过 · 标题「${pj.texts.title}」副标题「${pj.texts.sub}」${problems.length ? " · " + problems.join("；") : ""}`,
+    );
+    await page.waitForSelector(".s20-aiw .ai-badge.ai", { timeout: 10000 });
+    const badge = await page.locator(".s20-aiw .ai-badge.ai").innerText();
+    const draftTitle = await page.locator("#f-title").inputValue();
+    const before = await (await ctx.request.get(BASE + "api/app/studio/piece/posterB")).json();
+    ok("结果作为草稿放进编辑器、未自动保存，页面标 SAIG 和接口返回的模型名", badge.includes(pj.model) && draftTitle === pj.texts.title && before.piece.version === 1, badge.replace(/\s+/g, " "));
+    await page.getByRole("button", { name: /确认，保存为新版本/ }).click();
+    await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.includes("印前检查"), null, { timeout: 15000 });
+    const verdict2 = await page.locator(".s20-verdict b").innerText();
+    const after = await (await ctx.request.get(BASE + "api/app/studio/piece/posterB")).json();
+    ok(
+      "店主确认后保存为新版本，并回到印前检查",
+      after.piece.version === 2 && after.piece.texts.title === pj.texts.title && /小陶写文案/.test(after.piece.note) && after.piece.texts.brand === "陶仙居",
+      `第 ${after.piece.version} 版 · ${after.piece.note} · 印前检查：${verdict2}`,
+    );
+  } else {
+    ok("小陶写文案：真实模型返回 source=ai", false, `${pj.code} · ${pj.reason}`);
+    ok("模型不可用时界面标「原稿」、文字不变", /原稿/.test(await page.locator(".s20-ai__r .ai-badge").innerText()) && (await page.locator("#f-title").inputValue()) === "拌开这一碗");
+  }
+
+  /* 7c. 小陶生成配图（真实 SAIG 生图）：图文 01 → 候选图带隐式标识、页面标来源 → 用这张图 → 下载 1080×1440 PNG */
+  await page.goto(BASE + "#/w/studio/post/1");
+  await page.waitForSelector("#f-copy-title", { timeout: 30000 });
+  await page.getByRole("tab", { name: /配图/ }).click();
+  const now1 = await page.locator(".s20-photo-now").innerText();
+  ok("图文底图标「原稿 · 预置图（设计阶段生成）」（不挂 AI 徽标）", /预置图（设计阶段生成）/.test(now1) && (await page.locator(".s20-photo-now .ai-badge").count()) === 0, now1.replace(/\s+/g, " ").slice(0, 60));
+  const t2 = Date.now();
+  const [imgRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/ai/task/studio.image"), { timeout: 240000 }),
+    page.getByRole("button", { name: "小陶生成配图" }).click(),
+  ]);
+  const ij = await imgRes.json();
+  const secs = ((Date.now() - t2) / 1000).toFixed(1);
+  if (ij.source === "ai" && ij.image) {
+    const raw = Buffer.from(ij.image.dataUrl.split(",")[1], "base64");
+    const ga = raw[0] === 0x89 ? readPng(raw).aigc : readJpegAigc(raw);
+    ok(
+      "小陶生成配图：SAIG 返回图片，带 AIGC 隐式标识（Label=1、生成方含模型名、ProduceID）",
+      ga?.Label === "1" && ga.ProduceID === ij.image.produceId && ga.ContentProducer.includes(ij.model),
+      `${ij.model} · ${secs} 秒 · 请求 ${ij.image.size}，实得 ${ij.image.w}×${ij.image.h} · ${ga?.ProduceID}`,
+    );
+    await page.waitForSelector(".s20-cand .ai-badge.ai", { timeout: 15000 });
+    const cb = await page.locator(".s20-cand .ai-badge.ai").innerText();
+    const candSaig = await page.locator('.s20-stage [data-source="saig"]').count();
+    ok("页面显示来源 SAIG + 模型名，预览按候选图排版（未保存）", cb.includes(ij.model) && candSaig === 1 && /未保存/.test(await page.locator(".s20-cand-tag").innerText()), cb.replace(/\s+/g, " "));
+    await page.getByRole("button", { name: /用这张图/ }).click();
+    await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.includes("发布检查"), null, { timeout: 30000 });
+    const saved2 = await (await ctx.request.get(BASE + "api/app/studio/piece/post1")).json();
+    const one2 = await saveDownload(page, () => page.getByRole("button", { name: /下载这张 PNG/ }).click());
+    const o2 = readPng(one2.buf);
+    ok(
+      "用这张图：存为新版本；下载的成品 1080×1440，带「AI 生成」角标，隐式标识写明 SAIG 现场生成",
+      saved2.piece.photo?.id === ij.image.produceId && o2.w === 1080 && o2.h === 1440 && o2.aigc?.Label === "1" && o2.aigc.ContentProducer.includes("SAIG " + ij.model) && (await page.locator(".s20-stage #ai-mark").count()) === 1,
+      `第 ${saved2.piece.version} 版 · ${o2.aigc?.ContentProducer}`,
+    );
+  } else {
+    console.log(`⚠ SAIG 生图本身不可用（${secs} 秒）：${ij.reason}`);
+    await page.waitForSelector(".s20-ai__r .ai-badge", { timeout: 10000 });
+    const rb = await page.locator(".s20-ai__r .ai-badge").first().innerText();
+    const preset = await page.locator('.s20-stage [data-source="v04"]').count();
+    const p1 = await (await ctx.request.get(BASE + "api/app/studio/piece/post1")).json();
+    ok(
+      "小陶生成配图（SAIG 生图不可用）：降级为原稿底图，界面标「原稿」并写明原因，成品没被改",
+      /原稿/.test(rb) && /原稿底图/.test(ij.reason) && preset === 1 && !p1.piece.photo && p1.piece.version === 1,
+      `${ij.code} · ${ij.reason}`,
+    );
+    if (process.env.REQUIRE_IMAGE === "1") ok("小陶生成配图：真实 SAIG 返回图片", false, ij.reason);
+  }
 
   /* 8. 1280×800 */
   await page.setViewportSize({ width: 1280, height: 800 });

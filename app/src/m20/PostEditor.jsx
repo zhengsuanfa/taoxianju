@@ -1,8 +1,9 @@
 // 小红书图文编辑（w/studio/post/1–6）与六图合发文案（w/studio/post/0）：
-// 左边是 1080 × 1440 成品预览，右边改配文（可让 SAIG 写 3 个版本，模型不可用时用规则版本）、改画面文字、看发布检查；
+// 左边是 1080 × 1440 成品预览，右边改配文（可让 SAIG 写 3 个版本，模型不可用时用规则版本）、改画面文字、
+// 换配图（「小陶生成配图」：SAIG 现场生图，店主确认后保存为新版本；生图失败继续用原稿底图）、看发布检查；
 // 底部复制配文、下载这张 PNG（含 AIGC 隐式标识）、打包 6 张。
-import React, { useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Save, Undo2, Copy, Download, Sparkles, Package, RefreshCw, History, ShieldCheck } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Save, Undo2, Copy, Download, Sparkles, Package, RefreshCw, History, ShieldCheck, ImagePlus, Image as ImageIcon } from "lucide-react";
 import { go } from "../lib/router.js";
 import { api } from "../lib/api.js";
 import { runTask } from "../ai.js";
@@ -11,10 +12,11 @@ import { OwnerShell } from "../ui/owner.jsx";
 import { AiBadge, Thinking } from "../ui/ai-ui.jsx";
 import { usePiece, usePreflight } from "./edit.js";
 import { Preview, FontGate, ReadyChip, CheckList, fmtTime, fmtBytes } from "./parts.jsx";
-import { LABELS, buildDoc } from "./scene.js";
+import { LABELS, buildDoc, photoBox } from "./scene.js";
 import { renderCtx } from "./data.js";
 import { exportPng, exportPostsZip, download, copyText, withAiLine } from "./exporter.js";
 import { textIssues, AI_LINE } from "./rules.js";
+import { inspectFile } from "./meta.js";
 import { Field } from "./PrintEditor.jsx";
 import "./studio.css";
 
@@ -84,7 +86,11 @@ function Editor({ E, n }) {
   const [safe, setSafe] = useState(false);
   const [busy, setBusy] = useState("");
   const [last, setLast] = useState(null);
-  const pf = usePreflight(doc, cur, E.menu);
+  // 「小陶生成配图」的候选图（还没保存）：预览和发布检查先按候选图排版，店主点「用这张图」才保存为新版本
+  const [cand, setCand] = useState(null);
+  useEffect(() => () => cand?.src && URL.revokeObjectURL(cand.src), [cand]);
+  const shown = useMemo(() => (cand && doc && cur ? buildDoc({ ...cur, photo: cand.photo }, renderCtx()) : doc), [cand, doc, cur]);
+  const pf = usePreflight(shown, cur, E.menu);
   const copyIssues = Object.keys(E.issues).filter((k) => k.startsWith("copy")).length;
 
   async function copyAll() {
@@ -98,6 +104,7 @@ function Editor({ E, n }) {
   }
 
   async function downloadOne() {
+    if (cand) return toast("先决定要不要用小陶生成的配图（用这张图 / 保留原稿），再下载", "bad");
     if (pf?.block) {
       setTab("check");
       return toast("有违规用词或缺少 AI 标识，改好后再下载", "bad");
@@ -148,6 +155,7 @@ function Editor({ E, n }) {
     : [
         ["copy", "配文"],
         ["text", "画面文字"],
+        ["photo", "配图"],
         ["check", "发布检查"],
         ["history", "版本"],
       ];
@@ -166,11 +174,17 @@ function Editor({ E, n }) {
                 安全边距
               </label>
               <span className="s20-stage__sp" />
-              <span className="muted s20-stage__hint">1080 × 1440 px（3:4）· 点画面文字可直接修改</span>
+              {cand ? (
+                <span className="s20-cand-tag" role="status">
+                  预览：小陶生成的配图（未保存）
+                </span>
+              ) : (
+                <span className="muted s20-stage__hint">1080 × 1440 px（3:4）· 点画面文字可直接修改</span>
+              )}
             </div>
             <div className="s20-stage__pv">
               <Preview
-                doc={doc}
+                doc={shown}
                 guides={safe ? { safe: true, marks: pf?.marks } : { marks: pf?.marks }}
                 label={`图文 0${n} 预览`}
                 onPick={(x) => (x.key ? setTab("text") : x.mark ? setTab("check") : null)}
@@ -217,6 +231,7 @@ function Editor({ E, n }) {
         <div className="s20-side__b">
           {tab === "copy" && <CopyTab E={E} n={n} />}
           {tab === "text" && <TextTab E={E} />}
+          {tab === "photo" && <PhotoTab E={E} n={n} cand={cand} setCand={setCand} onSaved={() => setTab("check")} />}
           {tab === "check" && pf && <CheckList pf={pf} onAction={(a) => a === "syncPrices" ? (E.syncPrices(), toast("已按当前菜单更新价格，记得保存", "ok")) : a === "appendAi" ? E.set("copy", null, { ...cur.copy, body: withAiLine(cur.copy.body) }) : null} />}
           {tab === "history" && <HistoryList E={E} />}
         </div>
@@ -343,6 +358,172 @@ function CopyTab({ E, n }) {
                 </div>
               </article>
             ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 配图：「小陶生成配图」。只把文字提示词（选题、菜单用料、店主写的画面描述）发给 SAIG 生图，不发照片和顾客数据；
+ * 返回的图带 AIGC 隐式标识（页面再读回核对一次），先作为候选放进预览，店主点「用这张图」才保存为新版本。
+ * 生图失败、超时或像素不够：继续用原稿底图（预置图），标「原稿」并写明原因。
+ */
+function PhotoTab({ E, n, cand, setCand, onSaved }) {
+  const { row } = E;
+  const ph = row.photo;
+  const box = photoBox(row.piece);
+  const preset = row.meta?.visual;
+  const [scene, setScene] = useState("");
+  const [st, setSt] = useState(null); // { loading } | { done } | { source: "original", reason, prompt }
+  const [saving, setSaving] = useState(false);
+
+  async function generate() {
+    if (textIssues(scene).length) return toast("画面描述里有违规用词或个人信息，换个说法", "bad");
+    setCand(null);
+    setSt({ loading: true });
+    try {
+      const r = await runTask("studio.image", { n, shop: E.s.shopId, scene, anchor: box?.anchor, aspect: box?.aspect }, { timeoutMs: 200000 });
+      if (r.source !== "ai" || !r.image) return setSt({ source: "original", reason: r.reason, code: r.code, prompt: r.prompt, model: r.model });
+      const blob = await (await fetch(r.image.dataUrl)).blob();
+      const read = await inspectFile(new Uint8Array(await blob.arrayBuffer()), "配图");
+      const src = URL.createObjectURL(blob);
+      const im = r.image;
+      setCand({ ...im, src, ms: r.ms, read: read.aigc, photo: { src, id: im.produceId, w: im.w, h: im.h, model: im.model, size: im.size, at: im.at } });
+      setSt({ done: true });
+    } catch (e) {
+      setSt({ source: "original", reason: `模型未连接，继续用原稿底图（${e.friendly || e.message}）` });
+    }
+  }
+
+  async function use() {
+    if (!cand) return;
+    let base = row.version;
+    if (E.dirty) {
+      const r = await E.save("换配图前保存文字");
+      if (!r) return;
+      base = r.version;
+    }
+    setSaving(true);
+    try {
+      const j = await api.post(`studio/piece/${row.piece}/photo`, {
+        baseVersion: base,
+        image: { dataUrl: cand.dataUrl, produceId: cand.produceId, sig: cand.sig, model: cand.model, size: cand.size, prompt: cand.prompt, at: cand.at },
+      });
+      E.s.replace(j.piece);
+      setCand(null);
+      setSt(null);
+      toast(`已换上 SAIG 生成的配图，存为第 ${j.piece.version} 版；发布前看一下发布检查`, "ok");
+      onSaved?.();
+    } catch (e) {
+      toast(e.message, "bad");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revert() {
+    try {
+      const j = await api.del(`studio/piece/${row.piece}/photo`);
+      E.s.replace(j.piece);
+      toast(`已改回原稿底图（预置图），存为第 ${j.piece.version} 版`, "ok");
+    } catch (e) {
+      toast(e.message, "bad");
+    }
+  }
+
+  return (
+    <div className="s20-fields">
+      <div className="s20-photo-now">
+        <b>现在用的底图</b>
+        {ph ? (
+          <>
+            <span className="s20-ai__src">
+              <AiBadge source="ai" model={ph.model} />
+              <span className="muted s20-small">现场生成 · {fmtTime(ph.at)}</span>
+            </span>
+            <span className="muted s20-small s20-mono" title={ph.id}>
+              生成编号 {ph.id} · {ph.w} × {ph.h} px（请求 {ph.size}），按图片框裁切、缩放到 1080 宽，成品 1080 × 1440
+            </span>
+            <div className="s20-row">
+              <Btn size="sm" variant="ghost" onClick={revert} disabled={Boolean(cand) || saving}>
+                <ImageIcon size={15} /> 改回原稿底图
+              </Btn>
+            </div>
+          </>
+        ) : (
+          <span className="s20-ai__src">
+            <Chip tone="soft">原稿</Chip>
+            <span className="muted s20-small">预置图（设计阶段生成）{preset ? ` · ${preset}` : ""}，画面右下角带「AI 生成」标识</span>
+          </span>
+        )}
+      </div>
+
+      <div className="s20-ai">
+        <div className="s20-ai__h">
+          <b>
+            <ImagePlus size={15} /> 小陶生成配图
+          </b>
+          <span className="muted s20-small">
+            只把文字提示词发给 SAIG 生图（选题、菜单用料、你写的画面描述），不发照片和顾客信息；生成竖版 3:4，再按这张图的图片框裁切、缩放成 1080 × 1440。
+          </span>
+        </div>
+        <div className="s20-row">
+          <input className="s20-ai__hint" value={scene} onChange={(e) => setScene(e.target.value.slice(0, 60))} placeholder="画面描述（可不填），如：窗边，午后阳光" aria-label="画面描述" />
+          <Btn size="sm" onClick={generate} disabled={st?.loading || saving}>
+            {st?.loading ? "生成中…" : cand ? "再生成一张" : "小陶生成配图"}
+          </Btn>
+        </div>
+        {st?.loading && <Thinking label="SAIG 正在生成配图（通常 20–60 秒）…" lines={2} compact />}
+        {st?.source === "original" && (
+          <div className="s20-ai__r" role="status">
+            <div className="s20-ai__src">
+              <AiBadge source="rule" label="原稿" error={{ friendly: st.reason }} />
+            </div>
+            {st.prompt && (
+              <details>
+                <summary className="s20-small">这次发给 SAIG 的提示词</summary>
+                <p className="s20-small s20-mono">{st.prompt}</p>
+              </details>
+            )}
+          </div>
+        )}
+        {cand && (
+          <div className="s20-ai__r s20-cand">
+            <div className="s20-ai__src">
+              <AiBadge source="ai" model={cand.model} ms={cand.ms} />
+              <span className="muted s20-small">候选配图，还没保存</span>
+            </div>
+            <div className="s20-cand__g">
+              <span className="s20-cand__img">
+                <img src={cand.src} alt={`SAIG ${cand.model} 生成的候选配图（AI 生成）`} />
+                <i aria-hidden="true">AI 生成</i>
+              </span>
+              <ul className="s20-small s20-cand__m">
+                <li>
+                  来源：SAIG · {cand.model}（现场生成）
+                </li>
+                <li>
+                  尺寸：请求 {cand.size}，实得 {cand.w} × {cand.h} px；左边预览已按图片框裁切、缩放到 1080 宽
+                </li>
+                <li className={cand.read?.Label === "1" && cand.read?.ProduceID === cand.produceId ? "ok" : "bad"}>
+                  隐式标识：{cand.read ? `AIGC Label=${cand.read.Label} · 生成方 ${cand.read.ContentProducer} · ProduceID ${cand.read.ProduceID}` : "没读到"}
+                </li>
+              </ul>
+            </div>
+            <details>
+              <summary className="s20-small">这次发给 SAIG 的提示词</summary>
+              <p className="s20-small s20-mono">{cand.prompt}</p>
+            </details>
+            <div className="s20-row">
+              <Btn size="sm" onClick={use} disabled={saving}>
+                {saving ? "保存中…" : "用这张图（保存为新版本）"}
+              </Btn>
+              <Btn size="sm" variant="ghost" onClick={() => (setCand(null), setSt(null))} disabled={saving}>
+                不用，保留现在的底图
+              </Btn>
+            </div>
           </div>
         )}
       </div>

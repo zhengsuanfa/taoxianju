@@ -14,6 +14,7 @@ import { today, addDays, at, timeOf, dateOf } from "../clock.mjs";
 import { RULES } from "../lib/pricing.mjs";
 import { scanRedline, scanPII } from "../guard.mjs";
 import { birthdayCoupon, DEMO_MEMBER } from "../seed/members.mjs";
+import { templateText, templates, storeFacts } from "../tasks/t21.mjs";
 import "../seed/index.mjs"; // 共用种子（会员、积分、订单、消息）与 #21 重置
 
 /* ---------- 规则常量 ---------- */
@@ -24,7 +25,8 @@ export const FREQS = { "每月 1 次": 1, "每月 2 次": 2 };
 export const WINDOWS = { "11:00 – 12:00": "午市前", "17:00 – 18:00": "晚市前", "10:30 – 20:30": "营业时间内" };
 export const TOPIC = "到店用餐提醒";
 export const FOOTER = "（可在陶仙居会员页「到店提醒」一键退订）";
-export const DEFAULT_TEXT = "陶仙居街坊：这个月有空来吃碗面吧。积分每 100 分可抵 1 元，生日月到店还有满 18 减 5 的生日券。";
+/** 模板正文（按门店资料与会员规则生成；店主没写正文、模型不可用时用） */
+export const defaultText = (shopId = "txj", audience = "all") => templateText(audience, storeFacts(shopId));
 const DEFAULT_CONSENT = () => ({
   wechat: { on: false, at: null },
   sms: { on: false, at: null },
@@ -298,7 +300,7 @@ export function sendMessage(member, msg = {}, { now = nowMs(), dryRun = false } 
     campaignId: msg.campaignId || null,
     channel,
     title: msg.title || TOPIC,
-    text: String(msg.text || DEFAULT_TEXT + FOOTER),
+    text: String(msg.text || defaultText(m.shopId) + FOOTER),
     status,
     createdAt: now,
     sendAt: slot,
@@ -419,19 +421,40 @@ function statsOut(s) {
 }
 
 /* ---------- 店主：提醒正文校验 ---------- */
-function remindText(raw) {
-  let t = String(raw ?? "")
+const plain = (raw) =>
+  String(raw ?? "")
     .replace(/\s+/g, " ")
     .trim()
     .replace(FOOTER, "")
     .trim();
-  if (!t) t = DEFAULT_TEXT;
+
+function remindText(raw, fallback) {
+  let t = plain(raw);
+  if (!t) t = fallback;
   if (t.length > 80) throw new HttpError(400, "too_long", `提醒正文请控制在 80 字以内（现在 ${t.length} 字）。`);
   const red = scanRedline(t);
   if (red.length) throw new HttpError(400, "redline", "提醒里有不能用的词：" + [...new Set(red.map((h) => h.word))].join("、") + "。", { hits: red });
   const pii = scanPII(t);
   if (pii.length) throw new HttpError(400, "pii", "提醒是群发的，不能带顾客个人信息（" + [...new Set(pii.map((h) => h.kind))].join("、") + "）。");
   return t + FOOTER;
+}
+
+/**
+ * 正文来源由服务端判定，不只听页面的：
+ *   · 没写正文（用模板）或正文和门店任一模板逐字相同 → template；
+ *   · 页面说明是模型当场起草且店主没改过 → ai（记下模型名）；
+ *   · 其余（店主自己写、或改过模型 / 模板的文字）→ owner。
+ */
+export function textSourceOf(rawText, claimed, shopId) {
+  const t = plain(rawText);
+  if (!t || Object.values(templates(shopId)).includes(t)) return "template";
+  return claimed === "ai" ? "ai" : "owner";
+}
+
+/** 发送记录视图：早期记录里的 "rule" 就是模板；"owner" 但正文是模板原文的也按模板显示 */
+function campaignView(x) {
+  const src = x.textSource === "rule" ? "template" : x.textSource || "owner";
+  return { ...x, textSource: src === "owner" ? textSourceOf(x.text, "owner", x.shopId) : src };
 }
 
 function lastVisitMap(shopId) {
@@ -571,7 +594,8 @@ export default [
       const b = await c.body();
       const channel = CHANNELS[b.channel] ? b.channel : "wechat";
       const audience = AUDIENCE[b.audience] ? b.audience : "all";
-      const text = remindText(b.text);
+      const text = remindText(b.text, defaultText(o.shopId, audience));
+      const textSource = textSourceOf(b.text, b.textSource, o.shopId);
       const preview = Boolean(b.preview);
       const now = nowMs();
       flushDue(now);
@@ -594,7 +618,7 @@ export default [
       }
       counts.delivered = counts.sent + counts.scheduled;
       const schedule = [...slots].sort((a, b) => a[0] - b[0]).map(([t, n]) => ({ at: t, date: dateOf(t), time: timeOf(t).slice(0, 5), n }));
-      const out = { channel, channelName: CHANNELS[channel], audience, audienceName: AUDIENCE[audience], text, counts, schedule, now };
+      const out = { channel, channelName: CHANNELS[channel], audience, audienceName: AUDIENCE[audience], text, textSource, counts, schedule, now };
       if (preview) return { preview: true, ...out };
       const doc = {
         id,
@@ -604,7 +628,8 @@ export default [
         channel,
         audience,
         text,
-        textSource: ["ai", "rule"].includes(b.textSource) ? b.textSource : "owner",
+        textSource,
+        model: textSource === "ai" ? String(b.model || "").slice(0, 60) || null : null,
         counts,
         schedule,
         at: now,
@@ -622,10 +647,11 @@ export default [
     (c) => {
       const o = c.need(c.query.shop || undefined);
       flushDue();
-      const list = newestFirst(col("messages").all((x) => x.kind === "campaign" && x.shopId === o.shopId)).map((x) => ({ ...x, live: campaignLive(x), audienceName: AUDIENCE[x.audience], channelName: CHANNELS[x.channel] }));
+      const list = newestFirst(col("messages").all((x) => x.kind === "campaign" && x.shopId === o.shopId)).map((x) => ({ ...campaignView(x), live: campaignLive(x), audienceName: AUDIENCE[x.audience], channelName: CHANNELS[x.channel] }));
+      const tpl = templates(o.shopId);
       return {
         campaigns: list,
-        options: { audiences: AUDIENCE, channels: CHANNELS, open: OPEN_CHANNELS, defaultText: DEFAULT_TEXT, footer: FOOTER },
+        options: { audiences: AUDIENCE, channels: CHANNELS, open: OPEN_CHANNELS, defaultText: tpl.all, templates: tpl, footer: FOOTER },
       };
     },
   ],

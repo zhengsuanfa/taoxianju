@@ -135,7 +135,8 @@
 .r19-rec .ocard__b { padding: 18px 24px 22px; }
 .r19-rec__rv { margin: 16px 0 0; font-size: 18px; font-weight: 500; }
 .r19-rec .r19-hr { margin: 18px 0; }
-.r19-rec__h { font-size: 17px; font-weight: 700; margin-bottom: 12px; }
+.r19-rec__h { font-size: 17px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.r19-rec__h .chip { font-size: 12px; font-weight: 500; }
 .r19-rec__box { padding: 16px 18px; border-radius: 12px; background: var(--soft); font-size: 17px; line-height: 1.65; white-space: pre-wrap; }
 .r19-rec__ok { margin-top: 16px; color: var(--green); font-size: calc(15px * var(--fs)); font-weight: 500; }
 .r19-rec__dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin: 16px 0 0; font-size: 13px; }
@@ -243,3 +244,9 @@
   .r19-acc b { font-size: 26px; }
   .r19-hint { max-width: 300px; }
 }
+
+/* 小陶建议：模型给出（SAIG 徽标 + 模型名）或规则提示（写明原因） */
+.r19-adv > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.r19-adv__h { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 700; }
+.r19-adv__h .chip { height: 20px; font-size: 11px; padding: 0 7px; }
+.r19-adv__h .ai-badge em { white-space: normal; }

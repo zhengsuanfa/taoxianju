@@ -155,9 +155,8 @@ export function defaultSettings(ownerId) {
   return {
     id: ownerId,
     ownerId,
-    weatherSource: "owner", // owner = 店主设定；live = Open-Meteo 实时预报
-    manualWeather: "小雨",
-    city: "武汉",
+    weatherSource: "live", // live = Open-Meteo 实时预报（默认）；owner = 店主设定
+    manualWeather: null, // 店主设定的天气：选「店主设定」时用，实时预报取不到时也按它；不设定就按平常客流（系数 1）
     factors: { ...DEFAULT_FACTORS },
     recipe,
     updatedAt: Date.now(),

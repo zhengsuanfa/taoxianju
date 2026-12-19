@@ -10,11 +10,16 @@ import { AiBadge, Thinking, useAiStatus } from "../ui/ai-ui.jsx";
 import { LabelChip, SourceTag, CheckLine, ToneSwitch, Timeline, LogList, STATUS, hms, when, dayTag, stars, useOwnerEvents } from "./common.jsx";
 import { openAlerts } from "./Reviews.jsx";
 
+/** 「小陶建议」统一成 { text, source, model?, error? }（兼容旧数据里的纯文字） */
+const asAdvice = (a) => (!a ? null : typeof a === "string" ? { text: a, source: "rule" } : a);
+
 /* ---------- 草稿编辑（电脑端与手机端共用） ---------- */
+// 打开一条还没有草稿的待回复评价时自动起草一次（auto:true）：服务端已有草稿就直接返回、同一条正在起草就合并，不会重复调用模型。
 export function useDraft(id, review, initialCheck) {
   const [text, setText] = useState(review?.draft?.text || "");
   const [tone, setTone] = useState(review?.draft?.tone || "natural");
   const [meta, setMeta] = useState(review?.draft || null);
+  const [advice, setAdvice] = useState(asAdvice(review?.suggestion));
   const [check, setCheck] = useState(initialCheck || null);
   const [busy, setBusy] = useState(review?.status === "pending" && !review?.draft?.text ? "draft" : "");
   const [refused, setRefused] = useState("");
@@ -33,6 +38,7 @@ export function useDraft(id, review, initialCheck) {
       setTone(j.draft.tone);
       setMeta(j.draft);
       setCheck(j.check);
+      if (j.suggestion) setAdvice(asAdvice(j.suggestion));
       return true;
     } catch (e) {
       if (e.code === "refuse_fake_review") setRefused(e.message);
@@ -67,10 +73,10 @@ export function useDraft(id, review, initialCheck) {
   useEffect(() => {
     if (started.current || !review) return;
     started.current = true;
-    if (review.status === "pending" && !review.draft?.text) generate({ tone: "natural" });
+    if (review.status === "pending" && !review.draft?.text) generate({ tone: review.draft?.tone || "natural", auto: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [review?.id]);
-  return { text, edit, tone, setTone, meta, check, busy, refused, setRefused, saving, generate, flush, dirty: text !== saved.current };
+  return { text, edit, tone, setTone, meta, advice, check, busy, refused, setRefused, saving, generate, flush, dirty: text !== saved.current };
 }
 
 /** 确认码倒计时（秒） */
@@ -87,9 +93,14 @@ export function useCountdown(expiresAt) {
 }
 export const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-/** 草稿来源徽标：SAIG 模型 / 规则版本（写明原因）/ 店主修改 */
+/** 草稿来源徽标：SAIG 模型（模型名取接口返回）/ 规则版本（写明原因）/ 店主修改；起草中只显示中性占位，不挂 SAIG 徽标 */
 export function DraftSource({ meta, busy }) {
-  if (busy === "draft") return <AiBadge source="pending" label="小陶正在起草" />;
+  if (busy === "draft")
+    return (
+      <span className="r19-dsrc" role="status">
+        <Chip tone="gray">正在起草…</Chip>
+      </span>
+    );
   if (!meta) return null;
   return (
     <span className="r19-dsrc">
@@ -141,7 +152,30 @@ export function ReplyPage({ params, query }) {
   );
 }
 
-function ReviewCard({ r }) {
+/** 小陶建议：起草时模型一并给出的店内处理办法（标 SAIG + 模型名）；模型没给出时用规则查表，标「规则提示」并写原因 */
+function Advice({ advice, busy }) {
+  if (busy)
+    return (
+      <Tell className="r19-adv">
+        <span className="r19-adv__h">
+          小陶建议 <Chip tone="gray">生成中</Chip>
+        </span>
+        <span className="muted">起草回复时一并给出处理建议…</span>
+      </Tell>
+    );
+  if (!advice?.text) return null;
+  return (
+    <Tell className="r19-adv">
+      <span className="r19-adv__h">
+        小陶建议
+        {advice.source === "ai" ? <AiBadge source="ai" model={advice.model} /> : <AiBadge source="rule" label="规则提示" error={advice.error ? { message: advice.error } : null} />}
+      </span>
+      {advice.text}
+    </Tell>
+  );
+}
+
+function ReviewCard({ r, advice, busy }) {
   return (
     <Card title="评价详情" className="r19-detail">
       <div className="r19-meta">
@@ -176,7 +210,7 @@ function ReviewCard({ r }) {
           <span className="muted">{r.platform}</span>
         </div>
       </div>
-      <Tell>{r.suggestion}</Tell>
+      <Advice advice={advice} busy={busy} />
       <p className="r19-anon muted">
         本页评价为匿名模拟场景。
         <br />
@@ -239,7 +273,7 @@ function Draft({ r, initialCheck, ai, onSent }) {
   const aiOn = ai ? ai.ready : !!ai2?.configured;
   return (
     <div className="r19-two">
-      <ReviewCard r={r} />
+      <ReviewCard r={r} advice={d.advice} busy={d.busy === "draft"} />
       <Card
         title={
           <span className="r19-ttl">
@@ -335,6 +369,14 @@ function Draft({ r, initialCheck, ai, onSent }) {
   );
 }
 
+/** 回复记录里的「草稿来源」（模型名取当时接口返回、存在回复记录里的值） */
+export function replySourceText(rp) {
+  if (rp.seeded || rp.source === "template") return "规则模板（示例回复）";
+  if (rp.source === "ai") return "SAIG 模型" + (rp.model ? " · " + rp.model : "");
+  if (rp.source === "owner") return "店主手写";
+  return "规则版本";
+}
+
 function Record({ r, from }) {
   const rp = r.reply;
   const [open, setOpen] = useState(false);
@@ -358,7 +400,10 @@ function Record({ r, from }) {
           </div>
           <p className="r19-rec__rv">{r.text}</p>
           <hr className="r19-hr" />
-          <p className="r19-rec__h">店主回复</p>
+          <p className="r19-rec__h">
+            店主回复
+            {rp.seeded && <Chip tone="gray">示例回复（规则模板）</Chip>}
+          </p>
           <div className="r19-rec__box">{rp.text}</div>
           <p className="r19-rec__ok">✓ 个人信息检查通过</p>
           <dl className="r19-rec__dl">
@@ -375,7 +420,7 @@ function Record({ r, from }) {
             <div>
               <dt>草稿来源</dt>
               <dd>
-                {rp.source === "ai" ? "SAIG 模型" : rp.source === "owner" ? "店主手写" : "规则版本"}
+                {replySourceText(rp)}
                 {rp.edited ? " · 店主修改过" : ""}
               </dd>
             </div>
@@ -384,7 +429,7 @@ function Record({ r, from }) {
               <dd>仅模拟发送（{r.platform}）</dd>
             </div>
           </dl>
-          {rp.seeded && <p className="r19-rec__seed muted">这是模拟样本自带的示例回复记录。</p>}
+          {rp.seeded && <p className="r19-rec__seed muted">示例回复：模拟样本自带，由规则模板生成，不是 SAIG 模型现场起草的。</p>}
         </Card>
         <Card title="处理记录" className="r19-recside">
           <Timeline review={r} />
