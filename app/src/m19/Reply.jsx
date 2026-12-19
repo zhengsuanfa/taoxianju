@@ -195,6 +195,8 @@ function Draft({ r, initialCheck, ai, onSent }) {
   const [issues, setIssues] = useState(null);
   const [sending, setSending] = useState(false);
   const left = useCountdown(pv?.expiresAt);
+  // 预览没通过时显示的是那次的检查结果；店主改了文字（或重新生成）就作废，改回显示当前草稿的检查
+  useEffect(() => setIssues(null), [d.text]);
 
   async function preview() {
     setPvBusy(true);

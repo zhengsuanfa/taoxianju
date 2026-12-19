@@ -221,9 +221,44 @@ layout('both');
 }
 
 /** 双屏页面的操作：const D = await duo(st, 'b')；D.phone / D.desk 是两个 iframe 的 Frame */
+// 嵌套 iframe 里 element.scrollIntoView() / locator.scrollIntoViewIfNeeded() 会连带滚动外层的双屏页和录制舞台，
+// 整个画面（连字幕）上移、底部露出空白，直到片尾。这里把舞台和双屏页钉住：一有滚动立刻归零。
+const PIN_SCROLL = () => {
+  if (window.__pinScroll) return;
+  window.__pinScroll = true;
+  const zero = (t) => {
+    const el = t === document || t === window ? document.scrollingElement : t;
+    if (el && (el.scrollTop || el.scrollLeft)) { el.scrollTop = 0; el.scrollLeft = 0; }
+  };
+  addEventListener('scroll', (e) => zero(e.target), true);
+  zero(document);
+};
+export async function pinScroll(st, frame) {
+  await st.page.evaluate(PIN_SCROLL);
+  if (frame) await frame.evaluate(PIN_SCROLL);
+}
+// 只在元素自己所在的页面里滚动（找最近的可滚动祖先，没有就滚该页面窗口），不牵动外层页面
+export async function scrollWithin(locator, block = 'start') {
+  await locator.evaluate((el, blk) => {
+    let p = el.parentElement;
+    const scrollable = (n) => n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY);
+    while (p && p !== document.body && !scrollable(p)) p = p.parentElement;
+    const r = el.getBoundingClientRect();
+    if (p && p !== document.body) {
+      const pr = p.getBoundingClientRect();
+      const d = blk === 'center' ? (r.top + r.height / 2) - (pr.top + p.clientHeight / 2) : r.top - pr.top - 8;
+      p.scrollTop += d;
+    } else {
+      const d = blk === 'center' ? (r.top + r.height / 2) - innerHeight / 2 : r.top - 8;
+      window.scrollBy(0, d);
+    }
+  }, block);
+}
+
 export async function duo(st, id = 'b') {
   const f = await st.frameOf(id);
   await f.waitForFunction(() => typeof window.go === 'function');
+  await pinScroll(st, f);
   const phone = await (await f.$('#phoneF')).contentFrame();
   const desk = await (await f.$('#deskF')).contentFrame();
   return {
