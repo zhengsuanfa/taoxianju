@@ -1,0 +1,11 @@
+# 陶仙居 · Netlify 部署：前端静态页（dist）+ 一个 Function 承载全部 /api/*
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[build.environment]
+  NODE_VERSION = "22"

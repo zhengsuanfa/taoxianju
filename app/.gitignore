@@ -4,3 +4,4 @@ data
 .env
 *.log
 dist.build-lock
+.netlify
