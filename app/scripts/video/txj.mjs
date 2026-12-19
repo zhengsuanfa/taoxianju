@@ -122,11 +122,20 @@ export async function startServer({ work, env = {} }) {
   }
   let cookie = '';
   async function call(method, p, body, { auth = true } = {}) {
-    const r = await fetch(base + (p.startsWith('/') ? p : '/api/app/' + p), {
+    const send = () => fetch(base + (p.startsWith('/') ? p : '/api/app/' + p), {
       method,
       headers: { 'content-type': 'application/json', ...(auth && cookie ? { cookie } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    let r;
+    // 跑单元测试 / 端到端检查时（同步子进程）事件循环被阻塞，服务端关掉了空闲的长连接；
+    // 下一次请求会撞上这条已关闭的连接（ECONNRESET，请求没有到达服务端），换新连接重发一次
+    try { r = await send(); } catch (e) {
+      const code = e?.cause?.code || e?.code || '';
+      if (!/ECONNRESET|EPIPE|UND_ERR_SOCKET|UND_ERR_CLOSED/.test(code) || exited !== null) throw e;
+      await sleep(100);
+      r = await send();
+    }
     const sc = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
     const sid = sc.map((c) => c.split(';')[0]).find((c) => c.startsWith('txj_sid='));
     if (sid) cookie = sid;
