@@ -1,21 +1,35 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.jpg">
+  <img src="docs/readme/banner-light.jpg" width="880" alt="陶仙居 · 鱼籽炸酱面小店智能助手（题图插画为 AI 生成）">
+</picture>
+
 # 陶仙居 · 鱼籽炸酱面小店智能助手
 
-**一家面馆的点单、记账、评价、图文和会员**
+An AI assistant for a small zhajiang-noodle shop in Wuhan: ordering, bookkeeping, reviews, posters and loyalty.<br>
+一家面馆的点单、记账、评价、图文和会员，由 SAIG 大模型实时协助 · SAIG 黑客松赛题 #17–#21
 
-SAIG 黑客松 · 赛题 #17–#21
+[![SAIG](https://img.shields.io/badge/SAIG-%E7%9C%9F%E5%AE%9E%E6%8E%A5%E5%85%A5-2ea44f?style=flat-square)](#真实接入-api-声明)
+![模型](https://img.shields.io/badge/%E6%A8%A1%E5%9E%8B-qwen4--max%20%C2%B7%20qwen--image--2.0-1d4ed8?style=flat-square)
+[![测试](https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-307%20%E9%A1%B9%E9%80%9A%E8%BF%87-brightgreen?style=flat-square)](#测试)
+[![线上演示](https://img.shields.io/badge/%E7%BA%BF%E4%B8%8A%E6%BC%94%E7%A4%BA-taoxianju.netlify.app-0f766e?style=flat-square)](https://taoxianju.netlify.app)
+![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?style=flat-square&logo=nodedotjs&logoColor=white)
+![仓库](https://img.shields.io/badge/%E4%BB%93%E5%BA%93-%E4%B8%8D%E5%90%AB%E5%AF%86%E9%92%A5-lightgrey?style=flat-square)
 
-[![真实接入 SAIG](https://img.shields.io/badge/SAIG-%E7%9C%9F%E5%AE%9E%E6%8E%A5%E5%85%A5-2ea44f)](#真实接入-api-声明)
-![模型](https://img.shields.io/badge/SAIG-qwen4--max%20%C2%B7%20qwen--image--2.0-blue)
-![测试](https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-307%20%E9%A1%B9%E9%80%9A%E8%BF%87-brightgreen)
-![仓库不含密钥](https://img.shields.io/badge/%E4%BB%93%E5%BA%93-%E4%B8%8D%E5%90%AB%E5%AF%86%E9%92%A5-lightgrey)
-
-[在线演示](https://taoxianju.netlify.app) · [演示视频](#赛题对应) · [评委页面](https://taoxianju.netlify.app/guide.html) · [快速开始](#快速开始)
+[在线演示](https://taoxianju.netlify.app) · [评委导航](https://taoxianju.netlify.app/guide.html) · [演示视频](#赛题对应) · [界面预览](#界面预览) · [快速开始](#快速开始) · [真实接入声明](#真实接入-api-声明)
 
 </div>
 
-<p align="center"><img src="docs/cover.jpg" width="860" alt="陶仙居主界面：左边是顾客手机点单，右边是店主电脑上的后厨看板"></p>
+> [!IMPORTANT]
+> **评委 3 分钟路线**
+> 1. 打开[顾客点单页](https://taoxianju.netlify.app/#/m/menu?t=06)，问小陶「20 元内吃什么」。回复下方标「SAIG · qwen4-max」和耗时，就是模型当场生成的；标「规则」表示这一次模型没赶上，页面写明了原因。
+> 2. 打开[评委导航页](https://taoxianju.netlify.app/guide.html)，点右上角「使用演示店主账户登录」，再打开[评价](https://taoxianju.netlify.app/#/w/reviews)里一条待回复差评，看 SAIG 起草回复和「小陶建议」。
+> 3. 想看五道题的完整效果（包括 #20 现场生成配图），按[快速开始](#快速开始)在本机运行，配好密钥后各题都直接调用模型。
+
+> [!NOTE]
+> - 线上站已配置 SAIG。但线上接口跑在 Netlify 函数里，单次请求约 26 秒超时；SAIG 网关慢时会超时，自动改用规则版本并标「规则」，不会冒充 AI。2026-12-19 晚上实测网关单次调用约 45 秒，线上「问小陶」两次都走了规则版本。本机运行没有这个 26 秒时限。
+> - 订单、账目、评价、会员都是模拟数据；菜品图和门店插画是 AI 生成，成品都带「AI 生成」标识。
 
 ## 一眼看懂
 
@@ -32,6 +46,24 @@ SAIG 黑客松 · 赛题 #17–#21
 | 代码仓库 | https://github.com/zhengsuanfa/taoxianju |
 | 演示视频 | 见下方「赛题对应」 |
 | 评委页面 | https://taoxianju.netlify.app/guide.html （评委演示导航：任务单、验收标准、逐步讲稿，右侧打开对应页面） |
+
+## 界面预览
+
+先看全貌：左边是顾客手机点单，右边是店主电脑上的后厨看板。下面五张每题一张，左边写这道题做什么、AI 在哪里起作用，右边是应用的真实截图。截图里标「SAIG · qwen4-max」和耗时的内容，是截图时模型实时生成的。
+
+<p align="center"><img src="docs/cover.jpg" width="880" alt="陶仙居全貌：左边是顾客手机点单，右边是店主电脑上的后厨看板"></p>
+
+<p align="center"><img src="docs/readme/preview-17.jpg" width="880" alt="#17 扫码点单：问小陶推荐，订单实时进后厨"></p>
+
+<p align="center"><img src="docs/readme/preview-18.jpg" width="880" alt="#18 语音记账：一句话拆成多笔账，再算明日备料"></p>
+
+<p align="center"><img src="docs/readme/preview-19.jpg" width="880" alt="#19 评价回复：差评即时提醒，AI 起草、店主确认"></p>
+
+<p align="center"><img src="docs/readme/preview-20.jpg" width="880" alt="#20 海报图文：海报、菜单、小红书图文一站做完"></p>
+
+<p align="center"><img src="docs/readme/preview-21.jpg" width="880" alt="#21 熟客复购：自愿入会，提醒只发给同意的人"></p>
+
+预览图由 [docs/readme/make_art.py](docs/readme/make_art.py) 从 `app/public/shots/` 的截图生成，字体是仓库自带的马善政楷书和思源黑体。
 
 ## 真实接入 API 声明
 
@@ -57,7 +89,7 @@ SAIG 黑客松 · 赛题 #17–#21
 
 真实调用证据：[10 句语音记账测试](app/public/docs/18/10句语音记账测试.md)、[评价分类准确率记录](app/public/docs/19/分类准确率记录.md)，以及「测试」一节的端到端检查（`app/scripts/check-*.mjs`，2026-12-19 用真实模型跑过）。
 
-线上站当前状态：https://taoxianju.netlify.app 实时调用 SAIG，密钥放在 Netlify 环境变量里；2026-12-19 查看线上 `/api/ai/status`，显示已配置、模型 qwen4-max。线上数据放在函数实例的临时目录，实例回收后回到初始示例；要完整体验手机和电脑联动，可以按「快速开始」在本地运行。
+线上站当前状态：https://taoxianju.netlify.app 已配置 SAIG，密钥放在 Netlify 环境变量里；2026-12-19 查看线上 `/api/ai/status`，显示已配置、模型 qwen4-max。线上接口单次请求约 26 秒超时，SAIG 网关慢时会改用规则版本并标「规则」（2026-12-19 晚上实测网关单次调用约 45 秒，线上「问小陶」两次都走了规则版本）。线上构建早于仓库最新提交，还没有 #20 的「小陶写文案」「小陶生成配图」两项。线上数据放在函数实例的临时目录，实例回收后回到初始示例；要完整体验手机和电脑联动，可以按「快速开始」在本地运行。
 
 ## 赛题对应
 
@@ -117,17 +149,17 @@ SAIG 黑客松 · 赛题 #17–#21
 
 可运行的应用都在 `app/` 目录。除了 `git clone`，下面的命令都在 `app/` 下执行。
 
-### 环境要求
+### ⅰ. 环境要求
 
 - Node.js 22 或更高（见 `app/package.json` 的 `engines`）和 npm。
 - 端到端检查和截图脚本要用本机安装的 Google Chrome（Playwright 的 `chrome` 通道）。
 - 模型密钥可选。没有密钥时各题走规则版本，功能照常可用。
 - 语音录入和朗读用的是浏览器自带能力，需要浏览器支持并允许麦克风；不支持时页面换成打字输入。
 
-### 安装与启动
+### ⅱ. 安装与启动
 
 ```bash
-git clone -b saig-t03-app https://github.com/zhengsuanfa/taoxianju.git
+git clone https://github.com/zhengsuanfa/taoxianju.git
 cd taoxianju/app
 npm ci
 npm run dev
@@ -153,11 +185,14 @@ npm run dev
 
 店主登录：仓库内置两个本机演示账户，一个是陶仙居店主，一个是用来验证数据隔离的示例小店店主。账户名和口令见 [app/README.md](app/README.md) 的「演示账户」，只用于演示。
 
-### 配置
+### ⅲ. 配置模型密钥
 
 密钥只放在本地 `app/.env`（已被 `app/.gitignore` 忽略，不进 Git），或者放在服务器、Netlify 的环境变量里。服务端读取顺序：进程环境变量 → `app/.env` → macOS 钥匙串（只有 `SAIG_KEYCHAIN_ACCOUNT` 和 `SAIG_KEYCHAIN_SERVICE` 都填了才会读，`SAIG_KEYCHAIN=off` 可关闭；代码里不写任何账户名）。前端拿不到密钥，`/api/ai/status` 只返回模型名和接口域名。
 
 配置模板是 [app/.env.example](app/.env.example)，复制为 `app/.env` 后按下表填写。
+
+<details>
+<summary>全部 19 个环境变量</summary>
 
 | 变量 | 用途 |
 |---|---|
@@ -181,7 +216,9 @@ npm run dev
 | `TXJ_TODAY` | 固定营业日期，例如 `2026-12-18` |
 | `TXJ_FREEZE` | 设为 `1` 时营业日期变化也不自动重建示例数据 |
 
-### 停止与重置
+</details>
+
+### ⅳ. 停止与重置
 
 - 在运行 `npm run dev` 或 `npm start` 的终端按 Ctrl+C 停止。
 - 评委导航页每道题都有「重置本题数据」，把这道题的服务端数据和本机状态恢复到初始示例。
@@ -267,8 +304,8 @@ taoxianju/
 ## 线上演示版
 
 - 地址：https://taoxianju.netlify.app ，评委导航页 https://taoxianju.netlify.app/guide.html 。
-- 形态：不是静态回放，和本地是同一份代码。`npm run build` 生成的静态页面加一个 Netlify Function（[app/netlify/functions/api.mjs](app/netlify/functions/api.mjs)）承载全部 `/api/*`，构建配置见 [app/netlify.toml](app/netlify.toml)。
-- 模型：密钥只放在 Netlify 环境变量。2026-12-19 查看线上 `/api/ai/status`：已配置，模型 qwen4-max。
+- 形态：不是静态回放，和本地是同一套代码；目前线上构建早于仓库最新提交，`/api/ai/status` 列出的任务里还没有 #20 的 `studio.print`、`studio.image`。`npm run build` 生成的静态页面加一个 Netlify Function（[app/netlify/functions/api.mjs](app/netlify/functions/api.mjs)）承载全部 `/api/*`，构建配置见 [app/netlify.toml](app/netlify.toml)。
+- 模型：密钥只放在 Netlify 环境变量。2026-12-19 查看线上 `/api/ai/status`：已配置，模型 qwen4-max。线上接口单次请求约 26 秒超时，SAIG 网关慢时会改用规则版本并标「规则」；2026-12-19 晚上实测网关单次调用约 45 秒，线上「问小陶」两次都走了规则版本。
 - 数据：放在函数实例的临时目录里，第一次请求时按示例数据生成，实例被回收后回到初始示例。
 - 和本地完整版的区别：
   - 数据不持久，见上一条。
@@ -319,6 +356,24 @@ taoxianju/
 - #20：现场生成的配图只用于 1080×1440 的小红书图文，海报和菜单的底图仍是预置图，因为现场生图的分辨率达不到 A2 / A3 印刷要求；生图要 6–17 秒（2026-12-19 本地实测），网关慢或超时会保留原稿并写明原因。颜色是屏幕 RGB，没有做 CMYK 分色，交印前要由印厂转换并出数码样；AI 原图等效约 151–155 dpi；海报上的点单二维码默认关闭，正式印刷前要换成门店公网地址；隐式标识用别的软件另存或上传平台后可能被去掉。
 - #21：「微信服务通知」是模拟发送，真实上线要接入微信订阅消息并让顾客再授权一次。
 - 演示数据存在 JSON 文件里，没有做云端备份。
+
+### 有意不做
+
+以下几项评估后决定不做，不是遗漏：
+
+- **真实支付、外卖平台、微信和短信**：演示只用模拟数据，评价回复和会员提醒都是模拟发送，全程留痕。
+- **替顾客写好评**：#19 收到「帮我写条好评」这类要求直接拒绝并记录。
+- **让模型决定金额或是否入账**：金额由服务端按当前菜单计算，入账和发送都要店主确认。
+- **关闭 AI 标识**：#20 成品的显式「AI 生成」标识只能换角，不能关闭。
+- **保存评价原文或识别顾客**：评价导入时就隐去手机号和门牌，原文不保存，发给模型的只有打码后的文字。
+
+## 鸣谢
+
+- [马善政毛笔楷书 Ma Shan Zheng](https://github.com/googlefonts/mashanzheng)：标题、海报和本页题图用字，SIL Open Font License 1.1。
+- [思源黑体 Noto Sans SC](https://github.com/notofonts/noto-cjk)：正文、海报和本页题图用字，SIL Open Font License 1.1。
+- [Open-Meteo](https://open-meteo.com/)：#18 明日备料用到的天气预报。
+- SAIG 黑客松提供的大模型接口（qwen4-max、qwen-image-2.0）。
+- React、Vite、pdf-lib、jszip、qrcode、lucide-react、Playwright 等开源项目，见「依赖与许可」。
 
 ## 附录
 
